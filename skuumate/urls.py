@@ -5,6 +5,11 @@ from django.urls import include, path, re_path
 
 from core.media import PublicLogoView
 
+handler500 = "core.views.server_error"
+
+def trigger_error(request):
+    division_by_zero = 1 / 0
+
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/v1/", include("accounts.urls")),
@@ -22,6 +27,7 @@ urlpatterns = [
     path("api/v1/", include("dashboard.urls")),
     path("api/v1/platform/", include("platform_rbac.urls")),
     path("api/v1/guardians/", include("guardian.urls")),
+     path('sentry-debug/', trigger_error),
     re_path(r'^media/(?P<path>.*)$', PublicLogoView.as_view(), name="public-media")
 ]
 

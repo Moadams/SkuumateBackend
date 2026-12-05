@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from pathlib import Path
 
@@ -53,6 +54,7 @@ LOCAL_APPS = [
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
+    "core.middleware.RequestLoggingMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "core.middleware.RequestSizeLimitMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -239,39 +241,59 @@ CACHES = {
 }
 
 # ─── Logging ───────────────────────────────────────────────────────
+# logs/app.log    → everything at LOG_LEVEL and above (one line per request)
+# logs/errors.log → ERROR and above: unhandled exceptions with tracebacks,
+#                   handled 5xx responses and Django security warnings.
+# Every line carries request_id/user/school; the same request id is returned
+# to the client as X-Request-ID so a reported failure can be traced.
 LOGS_DIR = BASE_DIR / "logs"
-LOGS_DIR.mkdir(exist_ok=True)
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
+LOG_LEVEL = config("LOG_LEVEL", default="INFO").upper()
 
 LOGGING = {
     "version": 1,
-    "disable_existing_loggers": True,
+    # Keep third-party loggers (sentry_sdk, whitenoise, ...) working.
+    "disable_existing_loggers": False,
     "formatters": {
         "verbose": {
-            "format": "{levelname} [{asctime}] {module} {message}",
+            "format": (
+                "{levelname} {asctime} {name} "
+                "[request_id={request_id} user={user_id} school={school_id}] "
+                "{message}"
+            ),
             "style": "{",
         },
     },
+    "filters": {
+        "request_context": {"()": "core.logging.RequestContextFilter"},
+    },
     "handlers": {
         "app_file": {
-            "level": "INFO",
+            "level": LOG_LEVEL,
             "class": "logging.handlers.RotatingFileHandler",
-            "filename": LOGS_DIR / "app.log",
+            "filename": str(LOGS_DIR / "app.log"),
             "maxBytes": 10 * 1024 * 1024,
             "backupCount": 5,
             "formatter": "verbose",
+            "filters": ["request_context"],
+            "encoding": "utf-8",
         },
         "error_file": {
             "level": "ERROR",
             "class": "logging.handlers.RotatingFileHandler",
-            "filename": LOGS_DIR / "errors.log",
+            "filename": str(LOGS_DIR / "errors.log"),
             "maxBytes": 10 * 1024 * 1024,
             "backupCount": 5,
             "formatter": "verbose",
+            "filters": ["request_context"],
+            "encoding": "utf-8",
         },
         "console": {
             "level": "ERROR",
             "class": "logging.StreamHandler",
             "formatter": "verbose",
+            "filters": ["request_context"],
         },
     },
     "loggers": {
@@ -285,9 +307,14 @@ LOGGING = {
             "level": "ERROR",
             "propagate": False,
         },
-        "django.server": {
+        "django.security": {
             "handlers": ["error_file", "console"],
-            "level": "ERROR",
+            "level": "WARNING",
+            "propagate": False,
+        },
+        "django.server": {
+            "handlers": ["console"],
+            "level": "INFO",
             "propagate": False,
         },
         "django.db.backends": {
@@ -296,15 +323,43 @@ LOGGING = {
             "propagate": False,
         },
         "skuumate": {
-            "handlers": ["app_file", "console"],
-            "level": "INFO",
+            "handlers": ["app_file", "error_file", "console"],
+            "level": LOG_LEVEL,
             "propagate": False,
         },
     },
     "root": {
-        "handlers": ["error_file", "console"],
-        "level": "ERROR",
+        "handlers": ["app_file", "error_file", "console"],
+        "level": "WARNING",
     },
 }
 
 PASSWORD_RESET_TIMEOUT = 900
+
+# ─── Sentry (optional error reporting) ─────────────────────────────
+# Errors are always written to logs/errors.log; Sentry adds alerting and
+# aggregation. Override SENTRY_DSN in the environment (or set it to an empty
+# value to disable reporting) and rotate the key if it is ever exposed.
+SENTRY_DSN = config(
+    "SENTRY_DSN",
+    default=(
+        "https://f755233bebde03ebe75cdc12d546de34@o4511037029220352."
+        "ingest.us.sentry.io/4512550667878400"
+    ),
+)
+
+if SENTRY_DSN and config("APP_ENV", default="").strip().lower() != "testing":
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.django import DjangoIntegration
+
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            environment=config("APP_ENV", default="localdev"),
+            integrations=[DjangoIntegration()],
+            traces_sample_rate=config(
+                "SENTRY_TRACES_SAMPLE_RATE", default=0.0, cast=float
+            ),
+        )
+    except Exception:  # pragma: no cover - telemetry must never block startup
+        logging.getLogger("skuumate").exception("Sentry initialisation failed")

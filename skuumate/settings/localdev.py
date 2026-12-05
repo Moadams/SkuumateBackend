@@ -24,6 +24,11 @@ REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = (
     "rest_framework.renderers.BrowsableAPIRenderer",
 )
 
+# ─── Logging — verbose in development ──────────────────────────────
+# app.log already gets INFO+; also surface it on the console so a failing
+# request can be read without tailing a file.
+LOGGING["handlers"]["console"]["level"] = "INFO"
+
 # ─── Debug toolbar (optional) ──────────────────────────────────────
 try:
     import debug_toolbar  # noqa: F401
