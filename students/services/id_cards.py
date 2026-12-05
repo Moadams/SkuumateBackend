@@ -386,8 +386,9 @@ def render_card_back(student, school, term=None, context=None) -> Image.Image:
     col_w = width - col_x - PAD
     cursor = 96
 
-    guardian = _primary_guardian(student)
-    if guardian is not None:
+    link = _primary_guardian(student)
+    if link is not None:
+        guardian = link.guardian
         cursor = _section(draw, col_x, cursor, col_w, "EMERGENCY CONTACT")
         name_font = _font(24, bold=True)
         draw.text(
@@ -399,9 +400,9 @@ def render_card_back(student, school, term=None, context=None) -> Image.Image:
         )
         cursor += _text_height(draw, name_font) + 4
         meta_font = _font(17)
-        if guardian.relationship:
+        if link.relationship:
             draw.text(
-                (col_x, cursor), guardian.get_relationship_display(),
+                (col_x, cursor), link.get_relationship_display(),
                 font=meta_font, fill=MUTED,
             )
             cursor += _text_height(draw, meta_font) + 2
@@ -451,13 +452,17 @@ def _section(draw: ImageDraw.ImageDraw, x: int, y: int, width: int, title: str) 
 
 
 def _primary_guardian(student):
-    guardians = list(student.guardians.all())
-    if not guardians:
+    """Return the guardian link shown as the student's emergency contact.
+
+    Guardians live in the ``guardian`` app: ``guardian.GuardianStudent`` holds
+    the relationship and is reverse-accessible as ``student.guardian_links``.
+    (``student.guardians`` belonged to the legacy ``students.Guardian`` model,
+    deleted in migration 0008.)
+    """
+    links = list(student.guardian_links.select_related("guardian"))
+    if not links:
         return None
-    for guardian in guardians:
-        if guardian.is_primary:
-            return guardian
-    return guardians[0]
+    return links[0]
 
 
 def _draw_logo(card: Image.Image, school, x: int, y: int, box: int) -> None:

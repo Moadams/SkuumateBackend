@@ -776,8 +776,9 @@ def _scoped_students(request):
         Student.objects.filter(school=request.user.school)
         .select_related("school")
         .prefetch_related(
-
-             "enrollments__klass", "enrollments__academic_year"
+            "enrollments__klass",
+            "enrollments__academic_year",
+            "guardian_links__guardian",
         )
     )
     if needs_teacher_scope(request.user):
