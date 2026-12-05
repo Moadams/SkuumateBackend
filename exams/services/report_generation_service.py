@@ -3,6 +3,7 @@ from django.db import transaction
 from exams.models import StudentReport
 from exams.repositories.grade_scale_repository import GradeScaleRepository
 from exams.repositories.mark_repository import MarkRepository
+from exams.services.assessment_aggregation import AssessmentAggregationService
 from exams.services.rank_engine import RankEngine
 from exams.services.score_engine import ScoreEngine
 from exams.writers.report_writer import ReportWriter
@@ -42,10 +43,18 @@ class ReportGenerationService:
 
         grade_scales = GradeScaleRepository.get(grading_system, school=school)
 
+        scores = AssessmentAggregationService.compute_students(
+            school=school,
+            klass=klass,
+            term=term,
+            report_scheme=report_scheme,
+            students=students,
+            marks_queryset=marks[0],
+        )
+
         computed = ScoreEngine.compute(
             students=students,
-            marks=marks,
-            report_scheme=report_scheme,
+            scores=scores,
             grade_scales=grade_scales,
         )
 
@@ -67,7 +76,6 @@ class ReportGenerationService:
             "generated": reports['created'],
             "updated": reports['updated']
         }
-
 
     @staticmethod
     @transaction.atomic

@@ -539,13 +539,59 @@ Table exams_assessmenttype {
   id uuid [pk]
   school_id uuid [ref: > schools_school.id]
   name varchar(100)
-  max_score decimal(5,2)
+  code varchar(30) [note: 'Stable short code, e.g. HW, CW, PRJ']
+  description text
+  max_score decimal(6,2) [note: 'Mark a single assessment of this type is out of; activity marks are converted to this at report time']
   is_active boolean [default: true]
   created_at timestamptz
   updated_at timestamptz
 
   indexes {
     (school_id, name) [unique]
+  }
+}
+
+Table exams_assessmentactivity {
+  id uuid [pk]
+  school_id uuid [ref: > schools_school.id]
+  component_id uuid [ref: > exams_assessmenttype.id, note: 'Assessment component (Homework, Classwork, ...)']
+  name varchar(150)
+  description text
+  subject_id uuid [ref: > academics_subject.id]
+  klass_id uuid [ref: > academics_class.id]
+  academic_year_id uuid [ref: > academics_academicyear.id]
+  term_id uuid [ref: > academics_term.id]
+  total_marks decimal(6,2) [note: 'Must be > 0']
+  assessment_date date [null]
+  due_date date [null]
+  created_by_id uuid [null, ref: > staff_staffprofile.id]
+  status varchar(20) [default: 'DRAFT', note: 'DRAFT | PUBLISHED | COMPLETED | LOCKED']
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (school_id, component_id, subject_id, klass_id, term_id, name) [unique, name: 'unique_activity_per_component_subject_term']
+    (school_id, term_id, klass_id, subject_id) [name: 'act_school_term_class_subj_idx']
+    (school_id, component_id, status) [name: 'act_school_component_stat_idx']
+  }
+}
+
+Table exams_studentassessmentscore {
+  id uuid [pk]
+  school_id uuid [ref: > schools_school.id]
+  activity_id uuid [ref: > exams_assessmentactivity.id]
+  student_id uuid [ref: > students_student.id]
+  score decimal(6,2) [null, note: 'Null for ABSENT/EXEMPTED/NOT_APPLICABLE; 0 is a real score']
+  status varchar(20) [default: 'SCORED', note: 'SCORED | ABSENT | EXEMPTED | NOT_APPLICABLE']
+  remarks text
+  entered_by_id uuid [null, ref: > staff_staffprofile.id]
+  updated_by_id uuid [null, ref: > staff_staffprofile.id]
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (activity_id, student_id) [unique, name: 'unique_student_score_per_activity']
+    (school_id, student_id, activity_id) [name: 'score_school_student_act_idx']
   }
 }
 

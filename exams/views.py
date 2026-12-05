@@ -1,37 +1,57 @@
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics, serializers, status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.views import APIView
 
-from academics.models import Class, ClassTeacher, GradingSystem, SubjectTeacher, Term
-from core.models import AuditLog
+from academics.models import (
+    AcademicYear,
+    Class,
+    ClassTeacher,
+    GradingSystem,
+    Subject,
+    SubjectTeacher,
+    Term,
+)
+from communications.services.report_distribution import ReportDistributionService
 from core.mixins import AuditLogMixin, ExportMixin
+from core.models import AuditLog
 from core.permissions import IsAdmin, IsAdminOrReadOnly, IsAdminOrTeacher, IsTeacher
 from core.responses import ApiResponse
 from core.school_permissions import school_permission
 from core.teacher_scope import TeacherScopedQuerysetMixin, needs_teacher_scope
 from core.utils import log_action
-from communications.services.report_distribution import ReportDistributionService
-from exams.filters import AssessmentTypeFilter, StudentReportFilter
+from exams.filters import (
+    AssessmentActivityFilter,
+    AssessmentTypeFilter,
+    StudentAssessmentScoreFilter,
+    StudentReportFilter,
+)
 from exams.models import (
+    AssessmentActivity,
     AssessmentType,
     ReportScheme,
+    StudentAssessmentScore,
     StudentMark,
     StudentReport,
     StudentReportSubjectScore,
 )
 from exams.serializers import (
+    AssessmentActivitySerializer,
+    AssessmentActivityWriteSerializer,
     AssessmentTypeSerializer,
+    BulkActivityScoresSerializer,
     GenerateReportResponseSerializer,
     HeadTeacherRemarksSerializer,
     PublishReportsSerializer,
     ReportSchemeSerializer,
     ReportTeacherRemarksSerializer,
+    ScoreUpdateSerializer,
     SendStudentReportSerializer,
+    StudentAssessmentScoreSerializer,
     StudentMarkCreationSerializer,
     StudentMarkSerializer,
     StudentReportDetailSerializer,
@@ -39,8 +59,10 @@ from exams.serializers import (
     StudentReportSerializer,
     SubjectScoreSerializer,
 )
+from exams.services.assessment_aggregation import AssessmentAggregationService
+from exams.services.assessment_service import AssessmentService
 from exams.services.report_generation_service import ReportGenerationService
-from students.models import Enrollment
+from students.models import Enrollment, Student
 
 
 # from exams.services import generate_class_report
@@ -596,3 +618,500 @@ class PublishStudentReportsView(APIView):
             request=request,
         )
         return ApiResponse.success(message="Reports published", data=result)
+
+
+# ─── Assessment activities & scores ──────────────────────────────────────
+def _scoped_activities(queryset, user):
+    """Restrict an activity queryset to a teacher's assigned classes."""
+    class_ids = AssessmentService.assigned_class_ids(user)
+    if class_ids is None:
+        return queryset
+    return queryset.filter(klass_id__in=class_ids)
+
+
+def _scoped_scores(queryset, user):
+    """Restrict a score queryset to a teacher's assigned classes."""
+    class_ids = AssessmentService.assigned_class_ids(user)
+    if class_ids is None:
+        return queryset
+    return queryset.filter(activity__klass_id__in=class_ids)
+
+
+class AssessmentActivityListCreateView(generics.ListCreateAPIView):
+    permission_classes = (
+        school_permission(read="exams.view", create="exams.enter_scores"),
+    )
+    serializer_class = AssessmentActivitySerializer
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filterset_class = AssessmentActivityFilter
+    search_fields = ["name", "description"]
+    ordering_fields = ["created_at", "assessment_date", "name"]
+    ordering = ["-assessment_date", "-created_at"]
+
+    def get_queryset(self):
+        queryset = (
+            AssessmentActivity.objects.filter(school=self.request.user.school)
+            .select_related(
+                "component", "subject", "klass", "academic_year", "term", "created_by"
+            )
+            .annotate(scores_count=Count("student_scores"))
+        )
+        return _scoped_activities(queryset, self.request.user)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return ApiResponse.success(data=serializer.data)
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        print('creating')
+        serializer = AssessmentActivityWriteSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+
+        activity = AssessmentService.create_activity(
+            school=request.user.school,
+            actor=request.user,
+            **serializer.validated_data,
+        )
+        log_action(
+            action=AuditLog.Action.CREATE,
+            resource="AssessmentActivity",
+            resource_id=str(activity.pk),
+            description=f"Assessment activity {activity.name} created.",
+            request=request,
+        )
+        return ApiResponse.created(
+            message="Assessment activity created successfully",
+            data=AssessmentActivitySerializer(activity).data,
+        )
+
+
+class AssessmentActivityDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = (
+        school_permission(
+            read="exams.view",
+            edit="exams.enter_scores",
+            delete="exams.enter_scores",
+        ),
+    )
+    serializer_class = AssessmentActivitySerializer
+
+    def get_queryset(self):
+        queryset = AssessmentActivity.objects.filter(
+            school=self.request.user.school
+        ).select_related(
+            "component", "subject", "klass", "academic_year", "term", "created_by"
+        )
+        return _scoped_activities(queryset, self.request.user)
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        return ApiResponse.success(
+            data=AssessmentActivitySerializer(instance).data
+        )
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        partial = kwargs.pop("partial", False)
+        serializer = AssessmentActivityWriteSerializer(
+            instance, data=request.data, partial=partial, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+
+        activity = AssessmentService.update_activity(
+            activity=instance,
+            actor=request.user,
+            **serializer.validated_data,
+        )
+        log_action(
+            action=AuditLog.Action.UPDATE,
+            resource="AssessmentActivity",
+            resource_id=str(activity.pk),
+            description=f"Assessment activity {activity.name} updated.",
+            request=request,
+        )
+        return ApiResponse.success(
+            message="Assessment activity updated successfully",
+            data=AssessmentActivitySerializer(activity).data,
+        )
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        resource_id = str(instance.pk)
+        name = instance.name
+        AssessmentService.delete_activity(activity=instance, actor=request.user)
+        log_action(
+            action=AuditLog.Action.DELETE,
+            resource="AssessmentActivity",
+            resource_id=resource_id,
+            description=f"Assessment activity {name} deleted.",
+            request=request,
+        )
+        return ApiResponse.success(message="Assessment activity deleted.")
+
+
+class _ActivityStatusView(APIView):
+    """Base class for publish / complete / lock / unlock transitions."""
+
+    target_status = None
+
+    def get_queryset(self):
+        queryset = AssessmentActivity.objects.filter(
+            school=self.request.user.school
+        )
+        return _scoped_activities(queryset, self.request.user)
+
+    @transaction.atomic
+    def post(self, request, pk):
+        activity = get_object_or_404(self.get_queryset(), pk=pk)
+        activity = AssessmentService.set_status(
+            activity=activity, actor=request.user, status=self.target_status
+        )
+        log_action(
+            action=AuditLog.Action.UPDATE,
+            resource="AssessmentActivity",
+            resource_id=str(activity.pk),
+            description=(
+                f"Assessment activity {activity.name} set to {activity.status}."
+            ),
+            request=request,
+        )
+        return ApiResponse.success(
+            message=f"Assessment marked {activity.get_status_display().lower()}.",
+            data=AssessmentActivitySerializer(activity).data,
+        )
+
+
+class AssessmentActivityPublishView(_ActivityStatusView):
+    permission_classes = (school_permission(create="exams.approve_scores"),)
+    target_status = AssessmentActivity.Status.PUBLISHED
+
+
+class AssessmentActivityCompleteView(_ActivityStatusView):
+    permission_classes = (school_permission(create="exams.approve_scores"),)
+    target_status = AssessmentActivity.Status.COMPLETED
+
+
+class AssessmentActivityLockView(_ActivityStatusView):
+    permission_classes = (school_permission(create="exams.lock_assessments"),)
+    target_status = AssessmentActivity.Status.LOCKED
+
+
+class AssessmentActivityUnlockView(_ActivityStatusView):
+    permission_classes = (school_permission(create="exams.lock_assessments"),)
+    target_status = AssessmentActivity.Status.DRAFT
+
+
+class AssessmentActivityRosterView(generics.GenericAPIView):
+    """Every enrolled student for an activity, with their current score."""
+
+    permission_classes = (school_permission(read="exams.view"),)
+    serializer_class = AssessmentActivitySerializer
+
+    def get_queryset(self):
+        queryset = AssessmentActivity.objects.filter(
+            school=self.request.user.school
+        ).select_related("component", "subject", "klass", "academic_year", "term")
+        return _scoped_activities(queryset, self.request.user)
+
+    def get(self, request, pk):
+        activity = get_object_or_404(self.get_queryset(), pk=pk)
+        return ApiResponse.success(
+            data={
+                "activity": AssessmentActivitySerializer(activity).data,
+                "students": AssessmentService.activity_roster(activity=activity),
+            }
+        )
+
+
+class AssessmentActivityBulkScoreView(generics.GenericAPIView):
+    permission_classes = (school_permission(create="exams.enter_scores"),)
+    serializer_class = BulkActivityScoresSerializer
+
+    def get_queryset(self):
+        queryset = AssessmentActivity.objects.filter(
+            school=self.request.user.school
+        )
+        return _scoped_activities(queryset, self.request.user)
+
+    @transaction.atomic
+    def post(self, request, pk):
+        activity = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = BulkActivityScoresSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        result = AssessmentService.bulk_upsert_scores(
+            activity=activity,
+            actor=request.user,
+            items=serializer.validated_data["scores"],
+        )
+        log_action(
+            action=AuditLog.Action.UPDATE,
+            resource="StudentAssessmentScore",
+            resource_id=str(activity.pk),
+            description=(
+                f"Recorded scores for {activity.name}: "
+                f"{result['created']} created, {result['updated']} updated."
+            ),
+            request=request,
+        )
+        return ApiResponse.success(
+            message="Scores saved successfully.",
+            data={
+                **result,
+                "students": AssessmentService.activity_roster(activity=activity),
+            },
+        )
+
+
+class StudentAssessmentScoreUpdateView(generics.GenericAPIView):
+    permission_classes = (school_permission(edit="exams.enter_scores"),)
+    serializer_class = ScoreUpdateSerializer
+
+    def get_queryset(self):
+        queryset = StudentAssessmentScore.objects.filter(
+            school=self.request.user.school
+        ).select_related("activity")
+        return _scoped_scores(queryset, self.request.user)
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        score = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = ScoreUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        score = AssessmentService.update_score(
+            score=score,
+            actor=request.user,
+            score_value=data.get("score"),
+            status=data.get("status"),
+            remarks=data.get("remarks"),
+        )
+        log_action(
+            action=AuditLog.Action.UPDATE,
+            resource="StudentAssessmentScore",
+            resource_id=str(score.pk),
+            description=f"Score for {score.activity.name} updated.",
+            request=request,
+        )
+        return ApiResponse.success(
+            message="Score updated successfully.",
+            data=StudentAssessmentScoreSerializer(score).data,
+        )
+
+
+class StudentAssessmentHistoryView(generics.ListAPIView):
+    """All assessment-activity scores recorded for one student."""
+
+    permission_classes = (school_permission(read="exams.view"),)
+    serializer_class = StudentAssessmentScoreSerializer
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_class = StudentAssessmentScoreFilter
+    ordering_fields = ["created_at", "activity__assessment_date"]
+    ordering = ["-activity__assessment_date", "-created_at"]
+
+    def get_queryset(self):
+        queryset = (
+            StudentAssessmentScore.objects.filter(
+                school=self.request.user.school,
+                student_id=self.kwargs["student_id"],
+            )
+            .select_related(
+                "student",
+                "activity",
+                "activity__component",
+                "activity__subject",
+                "activity__term",
+            )
+        )
+        return _scoped_scores(queryset, self.request.user)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return ApiResponse.success(data=serializer.data)
+
+
+class StudentAssessmentSummaryView(APIView):
+    """Aggregated component scores, exam mark and final score for a subject."""
+
+    permission_classes = (school_permission(read="exams.view"),)
+
+    def get(self, request, student_id):
+        school = request.user.school
+        subject_id = request.query_params.get("subject_id")
+        term_id = request.query_params.get("term_id")
+        if not subject_id or not term_id:
+            return ApiResponse.error(
+                message="subject_id and term_id are required."
+            )
+
+        student = get_object_or_404(
+            Student.objects.filter(school=school), pk=student_id
+        )
+        subject = get_object_or_404(
+            Subject.objects.filter(school=school), pk=subject_id
+        )
+        term = get_object_or_404(
+            Term.objects.filter(school=school).select_related("academic_year"),
+            pk=term_id,
+        )
+
+        scheme_id = request.query_params.get("report_scheme_id")
+        schemes = ReportScheme.objects.filter(school=school).prefetch_related(
+            "sba_components"
+        )
+        if scheme_id:
+            report_scheme = get_object_or_404(schemes, pk=scheme_id)
+        else:
+            report_scheme = schemes.first()
+        if report_scheme is None:
+            return ApiResponse.error(
+                message="No report scheme is configured for this school."
+            )
+
+        enrollment = (
+            Enrollment.objects.filter(
+                school=school,
+                student=student,
+                academic_year=term.academic_year,
+                is_active=True,
+            )
+            .select_related("klass")
+            .first()
+        )
+        if enrollment is not None:
+            AssessmentService.ensure_teacher_access(
+                request.user, enrollment.klass, subject
+            )
+
+        summary = AssessmentAggregationService.build_student_summary(
+            school=school,
+            klass=enrollment.klass if enrollment is not None else None,
+            student=student,
+            subject=subject,
+            term=term,
+            report_scheme=report_scheme,
+        )
+        return ApiResponse.success(data=summary)
+
+
+class AssessmentComponentSummaryView(APIView):
+    """Aggregation summary for one component across a class and subject."""
+
+    permission_classes = (school_permission(read="exams.view"),)
+
+    def get(self, request, pk):
+        school = request.user.school
+        component = get_object_or_404(
+            AssessmentType.objects.filter(school=school), pk=pk
+        )
+
+        class_id = request.query_params.get("class_id")
+        subject_id = request.query_params.get("subject_id")
+        term_id = request.query_params.get("term_id")
+        if not class_id or not subject_id or not term_id:
+            return ApiResponse.error(
+                message="class_id, subject_id and term_id are required."
+            )
+
+        klass = get_object_or_404(Class.objects.filter(school=school), pk=class_id)
+        subject = get_object_or_404(
+            Subject.objects.filter(school=school), pk=subject_id
+        )
+        term = get_object_or_404(
+            Term.objects.filter(school=school).select_related("academic_year"),
+            pk=term_id,
+        )
+        AssessmentService.ensure_teacher_access(request.user, klass, subject)
+
+        student_ids = list(
+            Enrollment.objects.filter(
+                school=school,
+                klass=klass,
+                academic_year=term.academic_year,
+                is_active=True,
+            ).values_list("student_id", flat=True)
+        )
+        aggregates = AssessmentAggregationService.component_scores(
+            school=school,
+            klass=klass,
+            term=term,
+            component=component,
+            subject=subject,
+            student_ids=student_ids,
+        )
+
+        results = []
+        for student_id in student_ids:
+            component_score = aggregates.get(student_id)
+            results.append(
+                {
+                    "student": str(student_id),
+                    "component": (
+                        component_score.as_dict()
+                        if component_score
+                        else None
+                    ),
+                }
+            )
+
+        return ApiResponse.success(
+            data={
+                "component": {
+                    "id": str(component.id),
+                    "name": component.name,
+                    "max_score": str(component.max_score),
+                },
+                "subject": {"id": str(subject.id), "name": subject.name},
+                "class": {"id": str(klass.id), "name": klass.name},
+                "term": {
+                    "id": str(term.id),
+                    "name": term.get_name_display(),
+                },
+                "students": results,
+            }
+        )
+
+
+class AssessmentTypeToggleActiveView(APIView):
+    permission_classes = (school_permission(write="exams.manage"),)
+
+    @transaction.atomic
+    def post(self, request, pk):
+        component = get_object_or_404(
+            AssessmentType.objects.filter(school=request.user.school), pk=pk
+        )
+        component.is_active = not component.is_active
+        component.save(update_fields=["is_active", "updated_at"])
+        log_action(
+            action=AuditLog.Action.UPDATE,
+            resource="AssessmentType",
+            resource_id=str(component.pk),
+            description=(
+                f"Assessment component {component.name} "
+                f"{'activated' if component.is_active else 'deactivated'}."
+            ),
+            request=request,
+        )
+        return ApiResponse.success(
+            message=(
+                f"Assessment component "
+                f"{'activated' if component.is_active else 'deactivated'}."
+            ),
+            data=AssessmentTypeSerializer(component).data,
+        )

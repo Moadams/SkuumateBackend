@@ -117,6 +117,12 @@ PERMISSION_DEFS = [
         "description": "Approve submitted scores for reporting.",
     },
     {
+        "key": "exams.lock_assessments",
+        "module": "Exams",
+        "label": "Lock Assessments",
+        "description": "Lock or unlock assessments and completed scores.",
+    },
+    {
         "key": "exams.export",
         "module": "Exams",
         "label": "Export Results",

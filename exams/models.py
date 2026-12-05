@@ -5,16 +5,45 @@ from core.models import TimestampedModel
 
 
 class AssessmentType(TimestampedModel):
+    """An assessment *component* (Homework, Classwork, Main Exam ...).
+
+    A component declares the ``max_score`` a single piece of work of this type
+    is marked out of. Individual assessments recorded by a teacher live on
+    :class:`AssessmentActivity`, grouped under a component; at report time a
+    student's activity marks are summed and converted to the component's
+    ``max_score``, and the component scores are converted to the scheme's
+    scaling.
+    """
+
     school = models.ForeignKey('schools.School', on_delete=models.CASCADE, help_text = "School for this assessment type", related_name = "assessment_types")
     name  = models.CharField(max_length = 100, help_text = "name of assessment type")
-    max_score = models.DecimalField(max_digits = 5, decimal_places = 2)
+    code = models.CharField(
+        max_length=30,
+        blank=True,
+        help_text="Stable short code, e.g. HW, CW, PRJ.",
+    )
+    description = models.TextField(blank=True)
+    max_score = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        help_text=(
+            "The mark a single assessment of this type is out of. Report "
+            "generation converts aggregated activity marks to this value. "
+            "Legacy SBA marks also use this as their out-of value."
+        ),
+    )
     is_active = models.BooleanField(default = True)
 
     class Meta:
         unique_together = [
             ["school", "name"]
         ]
+        ordering = ["name"]
 
+    def clean(self):
+        super().clean()
+        if self.max_score is not None and self.max_score <= 0:
+            raise ValidationError({"max_score": "Maximum score must be positive."})
 
     def __str__(self):
         return f"{self.school.name} - {self.name}"
@@ -123,3 +152,172 @@ class StudentReportSubjectScore(TimestampedModel):
 
     def __str__(self):
         return f"{self.student_report.student.full_name} - {self.subject.name} Score"
+
+
+class AssessmentActivity(TimestampedModel):
+    """A single assessment conducted by a teacher under a component.
+
+    A component (e.g. Homework) can have many activities in the same term
+    (Homework 1, Homework 2, ...). At report time their marks are summed and
+    converted to the component's ``max_score`` before feeding the SBA.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PUBLISHED = "PUBLISHED", "Published"
+        COMPLETED = "COMPLETED", "Completed"
+        LOCKED = "LOCKED", "Locked"
+
+    # Statuses in which scores/activities may no longer be freely changed.
+    LOCKED_STATUSES = (Status.COMPLETED, Status.LOCKED)
+
+    school = models.ForeignKey(
+        "schools.School",
+        on_delete=models.CASCADE,
+        related_name="assessment_activities",
+    )
+    component = models.ForeignKey(
+        AssessmentType,
+        on_delete=models.PROTECT,
+        related_name="activities",
+        help_text="The assessment component this activity belongs to.",
+    )
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    subject = models.ForeignKey(
+        "academics.Subject",
+        on_delete=models.PROTECT,
+        related_name="assessment_activities",
+    )
+    klass = models.ForeignKey(
+        "academics.Class",
+        on_delete=models.PROTECT,
+        related_name="assessment_activities",
+    )
+    academic_year = models.ForeignKey(
+        "academics.AcademicYear",
+        on_delete=models.PROTECT,
+        related_name="assessment_activities",
+    )
+    term = models.ForeignKey(
+        "academics.Term",
+        on_delete=models.PROTECT,
+        related_name="assessment_activities",
+    )
+    total_marks = models.DecimalField(max_digits=6, decimal_places=2)
+    assessment_date = models.DateField(null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        "staff.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_assessment_activities",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.DRAFT
+    )
+
+    class Meta:
+        ordering = ["-assessment_date", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["school", "component", "subject", "klass", "term", "name"],
+                name="unique_activity_per_component_subject_term",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_marks__gt=0),
+                name="assessment_activity_total_marks_positive",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["school", "term", "klass", "subject"],
+                name="act_school_term_class_subj_idx",
+            ),
+            models.Index(
+                fields=["school", "component", "status"],
+                name="act_school_component_stat_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.component.name})"
+
+    @property
+    def is_locked(self):
+        return self.status in self.LOCKED_STATUSES
+
+
+class StudentAssessmentScore(TimestampedModel):
+    """A student's score on a single :class:`AssessmentActivity`."""
+
+    class ScoreStatus(models.TextChoices):
+        SCORED = "SCORED", "Scored"
+        ABSENT = "ABSENT", "Absent"
+        EXEMPTED = "EXEMPTED", "Exempted"
+        NOT_APPLICABLE = "NOT_APPLICABLE", "Not applicable"
+
+    school = models.ForeignKey(
+        "schools.School",
+        on_delete=models.CASCADE,
+        related_name="assessment_scores",
+    )
+    activity = models.ForeignKey(
+        AssessmentActivity,
+        on_delete=models.CASCADE,
+        related_name="student_scores",
+    )
+    student = models.ForeignKey(
+        "students.Student",
+        on_delete=models.CASCADE,
+        related_name="assessment_scores",
+    )
+    score = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    status = models.CharField(
+        max_length=20, choices=ScoreStatus.choices, default=ScoreStatus.SCORED
+    )
+    remarks = models.TextField(blank=True)
+    entered_by = models.ForeignKey(
+        "staff.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="entered_assessment_scores",
+    )
+    updated_by = models.ForeignKey(
+        "staff.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_assessment_scores",
+    )
+
+    class Meta:
+        ordering = ["activity", "student"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["activity", "student"],
+                name="unique_student_score_per_activity",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(score__isnull=True) | models.Q(score__gte=0),
+                name="assessment_score_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="SCORED", score__isnull=False)
+                    | ~models.Q(status="SCORED")
+                ),
+                name="assessment_score_scored_requires_value",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["school", "student", "activity"],
+                name="score_school_student_act_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.student.full_name} - {self.activity.name}: {self.score}"

@@ -3,8 +3,10 @@ from rest_framework import serializers
 from core.teacher_scope import ensure_teacher_assignment
 from core.tenant_serializers import SchoolRelatedFieldsMixin
 from exams.models import (
+    AssessmentActivity,
     AssessmentType,
     ReportScheme,
+    StudentAssessmentScore,
     StudentMark,
     StudentReport,
     StudentReportSubjectScore,
@@ -22,6 +24,8 @@ class AssessmentTypeSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "code",
+            "description",
             "school_name",
             "max_score",
             "is_active"
@@ -203,7 +207,45 @@ class StudentMarkCreationSerializer(SchoolRelatedFieldsMixin, serializers.ModelS
         score = attrs.get("score")
         if score is not None and (score < 0 or score > attrs["assessment"].max_score):
             raise serializers.ValidationError({"score": "Score is outside the assessment range."})
+
+        self._reject_if_component_uses_activities(attrs, school)
         return attrs
+
+    def _reject_if_component_uses_activities(self, attrs, school):
+        """A component scored through activities ignores legacy marks.
+
+        When a component already has activities for the same class/subject/term,
+        reports read that component from the activities and silently discard the
+        legacy ``StudentMark``. Reject the write so the entry is never a no-op.
+        """
+        instance = getattr(self, "instance", None)
+
+        def pick(field):
+            if field in attrs:
+                return attrs[field]
+            return getattr(instance, field, None)
+
+        assessment = pick("assessment")
+        subject = pick("subject")
+        student_class = pick("student_class")
+        term = pick("term")
+        if not (assessment and subject and student_class and term):
+            return
+
+        has_activities = AssessmentActivity.objects.filter(
+            school=school,
+            component=assessment,
+            subject=subject,
+            klass=student_class,
+            term=term,
+        ).exists()
+        if has_activities:
+            raise serializers.ValidationError({
+                "assessment": (
+                    f"'{assessment.name}' is scored through assessment activities for this "
+                    "class, subject and term. Record the mark on the activity instead."
+                )
+            })
 
 
 class BulkMarksRequestSerializer(serializers.Serializer):
@@ -346,3 +388,225 @@ class PublishReportsSerializer(serializers.Serializer):
     reports = serializers.ListField(
         child=serializers.UUIDField(), required=True, allow_empty=False
     )
+
+
+# ─── Assessment activities & scores ──────────────────────────────────────
+class AssessmentActivitySerializer(serializers.ModelSerializer):
+    component_name = serializers.CharField(source="component.name", read_only=True)
+    subject_name = serializers.CharField(source="subject.name", read_only=True)
+    class_name = serializers.CharField(source="klass.name", read_only=True)
+    term_name = serializers.CharField(source="term.get_name_display", read_only=True)
+    academic_year_name = serializers.CharField(
+        source="academic_year.name", read_only=True
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+    is_locked = serializers.BooleanField(read_only=True)
+    scores_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = AssessmentActivity
+        fields = [
+            "id",
+            "name",
+            "description",
+            "component",
+            "component_name",
+            "subject",
+            "subject_name",
+            "klass",
+            "class_name",
+            "academic_year",
+            "academic_year_name",
+            "term",
+            "term_name",
+            "total_marks",
+            "assessment_date",
+            "due_date",
+            "created_by_name",
+            "status",
+            "is_locked",
+            "scores_count",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class AssessmentActivityWriteSerializer(
+    SchoolRelatedFieldsMixin, serializers.ModelSerializer
+):
+    school_related_fields = (
+        "component",
+        "subject",
+        "klass",
+        "academic_year",
+        "term",
+    )
+
+    class Meta:
+        model = AssessmentActivity
+        fields = [
+            "id",
+            "name",
+            "description",
+            "component",
+            "subject",
+            "klass",
+            "academic_year",
+            "term",
+            "total_marks",
+            "assessment_date",
+            "due_date",
+            "status",
+        ]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        request = self.context["request"]
+        school = request.user.school
+        instance = getattr(self, "instance", None)
+
+        def pick(field):
+            if field in attrs:
+                return attrs[field]
+            return getattr(instance, field, None)
+
+        from exams.services.assessment_service import AssessmentService
+
+        term = pick("term")
+        academic_year = pick("academic_year")
+        if term and academic_year and term.academic_year_id != academic_year.id:
+            raise serializers.ValidationError(
+                {"term": "Term must belong to the selected academic year."}
+            )
+
+        klass = pick("klass")
+        subject = pick("subject")
+        if klass and subject:
+            AssessmentService.ensure_teacher_access(request.user, klass, subject)
+
+        component = pick("component")
+        self._reject_if_component_has_legacy_marks(
+            instance, school, component, subject, klass, term
+        )
+
+        total_marks = pick("total_marks")
+        if total_marks is not None and total_marks <= 0:
+            raise serializers.ValidationError(
+                {"total_marks": "Total marks must be greater than zero."}
+            )
+
+        assessment_date = pick("assessment_date")
+        due_date = pick("due_date")
+        if assessment_date and due_date and due_date < assessment_date:
+            raise serializers.ValidationError(
+                {"due_date": "Due date cannot be before the assessment date."}
+            )
+
+        return attrs
+
+    @staticmethod
+    def _reject_if_component_has_legacy_marks(
+        instance, school, component, subject, klass, term
+    ):
+        """Don't start using activities for a component that still has legacy marks.
+
+        A component with activities ignores its legacy ``StudentMark`` rows at
+        report time. Starting activities while legacy marks exist would silently
+        discard them, so block the first activity until the marks are migrated
+        (``backfill_assessment_activities``) or removed. Once the component has
+        activities, adding more is allowed.
+        """
+        if instance is not None or not (component and subject and klass and term):
+            return
+
+        has_legacy_marks = StudentMark.objects.filter(
+            school=school,
+            assessment=component,
+            subject=subject,
+            student_class=klass,
+            term=term,
+        ).exists()
+        if not has_legacy_marks:
+            return
+
+        already_has_activities = AssessmentActivity.objects.filter(
+            school=school,
+            component=component,
+            subject=subject,
+            klass=klass,
+            term=term,
+        ).exists()
+        if already_has_activities:
+            return
+
+        raise serializers.ValidationError({
+            "component": (
+                f"'{component.name}' already has legacy marks for this class, subject and "
+                "term. Migrate them to activities (backfill_assessment_activities) before "
+                "adding activities."
+            )
+        })
+
+
+class StudentAssessmentScoreSerializer(serializers.ModelSerializer):
+    student_name = serializers.CharField(source="student.full_name", read_only=True)
+    student_code = serializers.CharField(source="student.student_id", read_only=True)
+    activity_name = serializers.CharField(source="activity.name", read_only=True)
+    component_name = serializers.CharField(
+        source="activity.component.name", read_only=True
+    )
+    subject_name = serializers.CharField(source="activity.subject.name", read_only=True)
+    term_name = serializers.CharField(
+        source="activity.term.get_name_display", read_only=True
+    )
+    total_marks = serializers.DecimalField(
+        source="activity.total_marks", max_digits=6, decimal_places=2, read_only=True
+    )
+    assessment_date = serializers.DateField(
+        source="activity.assessment_date", read_only=True
+    )
+
+    class Meta:
+        model = StudentAssessmentScore
+        fields = [
+            "id",
+            "activity",
+            "activity_name",
+            "component_name",
+            "subject_name",
+            "term_name",
+            "assessment_date",
+            "total_marks",
+            "student",
+            "student_name",
+            "student_code",
+            "score",
+            "status",
+            "remarks",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class ActivityScoreItemSerializer(serializers.Serializer):
+    student = serializers.UUIDField()
+    # CharField keeps "", null, "8" and 8 all acceptable; the service parses.
+    score = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    status = serializers.ChoiceField(
+        choices=StudentAssessmentScore.ScoreStatus.choices, required=False
+    )
+    remarks = serializers.CharField(required=False, allow_blank=True)
+
+
+class BulkActivityScoresSerializer(serializers.Serializer):
+    scores = ActivityScoreItemSerializer(many=True, allow_empty=False)
+
+
+class ScoreUpdateSerializer(serializers.Serializer):
+    score = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    status = serializers.ChoiceField(
+        choices=StudentAssessmentScore.ScoreStatus.choices, required=False
+    )
+    remarks = serializers.CharField(required=False, allow_blank=True)

@@ -13,13 +13,15 @@ def assigned_class_ids(user, term=None):
     profile = getattr(user, "staff_profile", None)
     if profile is None:
         return set()
-    classes = ClassTeacher.objects.filter(school_id=user.school_id, teacher=profile, is_active=True)
-    subjects = SubjectTeacher.objects.filter(school_id=user.school_id, teacher=profile, is_active=True)
+    # ClassTeacher is scoped to an academic year (nullable); SubjectTeacher is
+    # not year-scoped, so it is filtered on its actual fields only.
     year_scope = Q(academic_year=term.academic_year) if term else Q(academic_year__is_current=True)
-    classes = classes.filter(year_scope | Q(academic_year__isnull=True))
-    subjects = subjects.filter(year_scope | Q(academic_year__isnull=True))
-    term_scope = Q(term=term) if term else Q(term__is_current=True)
-    subjects = subjects.filter(term_scope | Q(term__isnull=True))
+    classes = ClassTeacher.objects.filter(
+        school_id=user.school_id, teacher=profile, is_active=True
+    ).filter(year_scope | Q(academic_year__isnull=True))
+    subjects = SubjectTeacher.objects.filter(
+        school_id=user.school_id, teacher=profile, is_active=True
+    )
     return set(classes.values_list("klass_id", flat=True)) | set(subjects.values_list("klass_id", flat=True))
 
 
@@ -30,10 +32,13 @@ def ensure_teacher_assignment(user, klass, term=None, subject=None):
         allowed = klass.pk in assigned_class_ids(user, term)
     else:
         from academics.models import SubjectTeacher
-        assignments = SubjectTeacher.objects.filter(school_id=user.school_id, teacher__user=user, klass=klass, subject=subject, is_active=True)
-        year_scope = Q(academic_year=term.academic_year) if term else Q(academic_year__is_current=True)
-        term_scope = Q(term=term) if term else Q(term__is_current=True)
-        allowed = assignments.filter(year_scope | Q(academic_year__isnull=True)).filter(term_scope | Q(term__isnull=True)).exists()
+        allowed = SubjectTeacher.objects.filter(
+            school_id=user.school_id,
+            teacher__user=user,
+            klass=klass,
+            subject=subject,
+            is_active=True,
+        ).exists()
     if not allowed:
         raise PermissionDenied("You are not assigned to this class or subject.")
 
