@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 
 from core.models import TimestampedModel
 
@@ -56,8 +56,12 @@ class Student(TimestampedModel):
         names = [self.first_name, self.other_names, self.last_name]
         return " ".join(n for n in names if n).strip()
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
         if not self.student_id:
+            from schools.models import School
+
+            School.objects.select_for_update().get(pk=self.school_id)
             self.student_id = self._generate_student_id()
         super().save(*args, **kwargs)
 
@@ -74,7 +78,16 @@ class Student(TimestampedModel):
                 admission_date__year=year
             ).count() + 1
 
-        return f"{school_prefix}-{year}-{count:04d}"
+        while True:
+            candidate = f"{school_prefix}-{year}-{count:04d}"
+            exists = (
+                Student.objects.select_for_update()
+                .filter(student_id=candidate)
+                .exists()
+            )
+            if not exists:
+                return candidate
+            count += 1
 
 
 class Enrollment(TimestampedModel):

@@ -221,8 +221,8 @@ class StudentUpdateSerializer(serializers.ModelSerializer):
 
     def validate_student_id(self, value):
         student = self.instance
-        school = self.context["school"]
-        if Student.objects.filter(school=school, student_id=value).exclude(id=student.id).exists():
+        # student_id is unique across the whole table, not per school.
+        if Student.objects.filter(student_id=value).exclude(pk=student.pk).exists():
             raise serializers.ValidationError("Student ID must be unique.")
         return value
 
@@ -336,7 +336,8 @@ class StudentCreateSerializer(serializers.ModelSerializer):
         return value
 
     def validate_student_id(self, value):
-        if Student.objects.filter(school=self.context["school"], student_id=value).exists():
+        # student_id is unique across the whole table, not per school.
+        if Student.objects.filter(student_id=value).exists():
             raise serializers.ValidationError("Student ID must be unique.")
         return value
 

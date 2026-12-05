@@ -1,4 +1,6 @@
 
+from datetime import date
+
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied
 
@@ -98,3 +100,47 @@ class StudentQuotaTests(TestCase):
         self._add_students(1, Student.Status.ACTIVE)
         self._add_students(5, Student.Status.WITHDRAWN)
         check_limit(self.school, "students")
+
+
+class StudentIdGenerationTests(TestCase):
+    """Generated IDs must never collide, even after deletions or imports."""
+
+    def setUp(self):
+        self.school = create_school(name="ID School", code="IDS")
+
+    def _create(self, admission_date=date(2026, 1, 10), student_id=None):
+        kwargs = {
+            "school": self.school,
+            "first_name": "Test",
+            "last_name": "Student",
+            "gender": Student.Gender.MALE,
+            "admission_date": admission_date,
+        }
+        if student_id is not None:
+            kwargs["student_id"] = student_id
+        return Student.objects.create(**kwargs)
+
+    def test_skips_number_left_by_a_deleted_student(self):
+        first = self._create()
+        self._create()
+        third = self._create()
+        self.assertEqual(third.student_id, "IDS-2026-0003")
+
+        first.delete()
+        new = self._create()
+
+        # The count is now 2, but 0003 is still taken, so the next free ID wins.
+        self.assertEqual(new.student_id, "IDS-2026-0004")
+
+    def test_skips_existing_number_when_count_is_lower(self):
+        # Reported case: only one row for the year, already holding 0002.
+        self._create(student_id="IDS-2026-0002")
+
+        new = self._create()
+
+        self.assertEqual(new.student_id, "IDS-2026-0003")
+
+    def test_repeated_creates_never_share_an_id(self):
+        ids = [self._create().student_id for _ in range(5)]
+
+        self.assertEqual(len(ids), len(set(ids)))
