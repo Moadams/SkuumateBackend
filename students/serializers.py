@@ -208,14 +208,14 @@ class StudentUpdateSerializer(serializers.ModelSerializer):
     def validate_date_of_birth(self, value):
         import datetime
         today = datetime.date.today()
-        if value > today:
+        if value is not None and value > today:
             raise serializers.ValidationError("Date of birth cannot be in the future.")
 
         return value
 
     def validate_admission_date(self, value):
         import datetime
-        if value > datetime.date.today():
+        if value is not None and value > datetime.date.today():
             raise serializers.ValidationError("Admission date cannot be in the future.")
         return value
 
@@ -331,7 +331,7 @@ class StudentCreateSerializer(serializers.ModelSerializer):
 
     def validate_admission_date(self, value):
         import datetime
-        if value > datetime.date.today():
+        if value is not None and value > datetime.date.today():
             raise serializers.ValidationError("Admission date cannot be in the future.")
         return value
 
@@ -344,7 +344,7 @@ class StudentCreateSerializer(serializers.ModelSerializer):
     def validate_date_of_birth(self, value):
         import datetime
         today = datetime.date.today()
-        if value > today:
+        if value is not None and value > today:
             raise serializers.ValidationError("Date of birth cannot be in the future.")
 
         return value

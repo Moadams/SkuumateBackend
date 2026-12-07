@@ -15,6 +15,7 @@ from subscriptions.models import (
     Subscription,
 )
 from subscriptions.utils import check_limit
+from students.serializers import StudentCreateSerializer, StudentUpdateSerializer
 
 
 def create_school(name="Quota School", code="QS"):
@@ -144,3 +145,25 @@ class StudentIdGenerationTests(TestCase):
         ids = [self._create().student_id for _ in range(5)]
 
         self.assertEqual(len(ids), len(set(ids)))
+
+
+class StudentDateValidationTests(TestCase):
+    def setUp(self):
+        self.school = create_school(name="Date Validation School", code="DVS")
+
+    def test_update_accepts_null_optional_dates(self):
+        serializer = StudentUpdateSerializer(
+            data={"admission_date": None, "date_of_birth": None},
+            partial=True,
+        )
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_create_accepts_null_optional_dates(self):
+        serializer = StudentCreateSerializer(
+            data={"admission_date": None, "date_of_birth": None},
+            context={"school": self.school},
+            partial=True,
+        )
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
