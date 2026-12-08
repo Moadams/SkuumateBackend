@@ -306,7 +306,9 @@ class StudentReportDetailSerializer(serializers.ModelSerializer):
             "overall_position",
             "subject_scores",
             "rank",
-            "promoted_to"
+            "promoted_to",
+            "sba_scaling",
+            "exam_scaling"
         )
 
 

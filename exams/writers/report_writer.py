@@ -42,6 +42,8 @@ class ReportWriter:
                 report.total_school_days = attendance_qs.count()
                 report.overall_attendance = present
                 report.report_scheme = report_scheme
+                report.sba_scaling = report_scheme.sba_scaling
+                report.exam_scaling = report_scheme.exam_scaling
                 to_update.append(report)
             else:
                 report = StudentReport(
@@ -51,6 +53,8 @@ class ReportWriter:
                     term=term,
                     student_class=klass,
                     report_scheme=report_scheme,
+                    sba_scaling=report_scheme.sba_scaling,
+                    exam_scaling=report_scheme.exam_scaling,
                     overall_score=data["overall"],
                     overall_attendance=present,
                     total_school_days=attendance_qs.count(),
@@ -63,7 +67,7 @@ class ReportWriter:
         if to_update:
             StudentReport.objects.bulk_update(
                 to_update,
-                ["overall_score", "report_scheme", "total_school_days", "overall_attendance"],
+                ["overall_score", "report_scheme", "total_school_days", "overall_attendance", "sba_scaling", "exam_scaling"],
             )
 
         computed_student_ids = [sid for sid in student_ids if sid in computed]

@@ -80,6 +80,8 @@ class StudentReport(TimestampedModel):
     term = models.ForeignKey("academics.Term", on_delete = models.PROTECT)
     student_class = models.ForeignKey("academics.Class", on_delete = models.PROTECT)
     report_scheme = models.ForeignKey(ReportScheme, on_delete = models.PROTECT)
+    sba_scaling = models.DecimalField(max_digits = 5, decimal_places = 2, blank=True, null=True, help_text = "Weight for SBA (e.g 40 for 40%)")
+    exam_scaling = models.DecimalField(max_digits = 5, decimal_places = 2, blank=True, null=True, help_text = "Weight for Main exam (e.g 60 for 60%)")
     overall_score = models.DecimalField(max_digits = 5, decimal_places = 2, default = 0.00)
     overall_attendance = models.PositiveSmallIntegerField(default = 0, help_text = "Number of days attended")
     overall_position = models.PositiveIntegerField(default = 0, null=True, blank=True)
