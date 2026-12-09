@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import AccessToken
 from .models import User
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.contrib.auth.tokens import default_token_generator
@@ -231,4 +233,24 @@ class SchoolTokenRefreshSerializer(TokenRefreshSerializer):
         from .authentication import SchoolJWTAuthentication
         token = self.token_class(attrs["refresh"])
         SchoolJWTAuthentication().get_user(token)
-        return super().validate(attrs)
+        data = super().validate(attrs)
+
+        if token.get("impersonated_by"):
+            # Rotation must not extend an impersonation session back to the
+            # regular 8-hour access / 7-day refresh lifetimes.
+            access = AccessToken(data["access"])
+            access.set_exp(lifetime=settings.IMPERSONATION_ACCESS_TOKEN_LIFETIME)
+            data["access"] = str(access)
+            if data.get("refresh"):
+                rotated = self.token_class(data["refresh"])
+                rotated.set_exp(lifetime=settings.IMPERSONATION_REFRESH_TOKEN_LIFETIME)
+                data["refresh"] = str(rotated)
+        return data
+
+
+class ImpersonationRequestSerializer(serializers.Serializer):
+    user_id = serializers.UUIDField()
+
+
+class EndImpersonationSerializer(serializers.Serializer):
+    refresh = serializers.CharField()

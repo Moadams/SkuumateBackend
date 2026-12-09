@@ -30,6 +30,7 @@ class AuditLog(models.Model):
         DELETE = "delete", "Delete"
         LOGIN = "login", "Login"
         LOGOUT = "logout", "Logout"
+        IMPERSONATE = "impersonate", "Impersonate"
         OTHER = "other", "Other"
 
     # Declared for static type checkers; Django injects the real manager.

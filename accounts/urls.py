@@ -4,7 +4,9 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .views import (
     ChangePasswordView,
     ChangeUserPasswordView,
+    EndImpersonationView,
     ForgotPasswordView,
+    ImpersonateUserView,
     LoginView,
     LogoutView,
     MeView,
@@ -20,6 +22,16 @@ urlpatterns = [
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/refresh/", TokenRefreshView.as_view(), name="token-refresh"),
     path("auth/me/", MeView.as_view(), name="me"),
+    path(
+        "auth/impersonate/",
+        ImpersonateUserView.as_view(),
+        name="impersonate-user",
+    ),
+    path(
+        "auth/impersonate/end/",
+        EndImpersonationView.as_view(),
+        name="end-impersonation",
+    ),
     path("users/export/", UserExportView.as_view(), name="user-export"),
     path("users/", UserListView.as_view(), name="user-list-create"),
     path("users/<uuid:pk>/", UserDetailView.as_view(), name="user-detail"),

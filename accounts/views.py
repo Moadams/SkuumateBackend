@@ -1,3 +1,4 @@
+import datetime
 import logging
 
 from django.utils import timezone
@@ -27,6 +28,8 @@ from subscriptions.permissions import HasExportAccess
 from .models import User
 from .serializers import (
     CreateUserSerializer,
+    EndImpersonationSerializer,
+    ImpersonationRequestSerializer,
     LoginSerializer,
     ResetPasswordConfirmSerializer,
     ResetUserPasswordSerializer,
@@ -35,6 +38,7 @@ from .serializers import (
     UserSerializer,
     UserUpdateSerializer,
 )
+from .services import ImpersonationService
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +89,137 @@ class LogoutView(APIView):
         )
 
         return ApiResponse.success(message="Logged out successfully.")
+
+
+def _token_expiry_iso(token):
+    return datetime.datetime.fromtimestamp(
+        token["exp"], tz=datetime.timezone.utc
+    ).isoformat()
+
+
+class ImpersonateUserView(APIView):
+    """Platform superadmin only — issue tokens for a school user's account.
+
+    The superadmin's own tokens stay valid: the client stores them, swaps in
+    the returned tokens, and restores its own session when impersonation ends.
+    Every start/end is recorded as a platform-level audit log entry (the
+    target's school cannot see it).
+    """
+
+    permission_classes = (IsSuperAdmin,)
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "impersonation"
+
+    def post(self, request):
+        serializer = ImpersonationRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            session = ImpersonationService.start(
+                actor=request.user,
+                user_id=serializer.validated_data["user_id"],
+            )
+        except User.DoesNotExist:
+            return ApiResponse.error(message="User not found.", status_code=404)
+        except ValueError as exc:
+            return ApiResponse.error(message=str(exc), status_code=400)
+
+        target = session.target
+        log_action(
+            action=AuditLog.Action.IMPERSONATE,
+            resource="User",
+            resource_id=str(target.pk),
+            description=(
+                f"{request.user.full_name} ({request.user.email}) impersonated "
+                f"{target.full_name} ({target.email})"
+            ),
+            actor=request.user,
+            school=None,
+            inherit_school=False,
+            metadata={
+                "phase": "start",
+                "session_id": str(session.session_id),
+                "target_email": target.email,
+                "target_role": target.role,
+                "school_id": str(target.school_id),
+                "school_name": target.school.name,
+                "user_agent": request.META.get("HTTP_USER_AGENT", "")[:512],
+            },
+            request=request,
+        )
+
+        return ApiResponse.success(
+            data={
+                "access": str(session.access),
+                "refresh": str(session.refresh),
+                "user": UserLoginSerializer(target).data,
+                "impersonation": {
+                    "session_id": str(session.session_id),
+                    "actor": {
+                        "id": str(request.user.pk),
+                        "email": request.user.email,
+                        "full_name": request.user.full_name,
+                    },
+                    "access_expires_at": _token_expiry_iso(session.access),
+                    "refresh_expires_at": _token_expiry_iso(session.refresh),
+                },
+            },
+            message=f"You are now impersonating {target.full_name}.",
+        )
+
+
+class EndImpersonationView(APIView):
+    """Blacklist an impersonation refresh token and record the end.
+
+    Callable either while still using the impersonated access token or after
+    restoring the superadmin session (with the impersonated refresh token in
+    the body). Idempotent: an already ended/expired session still succeeds.
+    """
+
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request):
+        serializer = EndImpersonationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        auth = getattr(request, "auth", None)
+        claimed_actor_id = auth.get("impersonated_by") if auth is not None else None
+
+        try:
+            token, actor, target = ImpersonationService.end(
+                refresh_token=serializer.validated_data["refresh"],
+                caller=request.user,
+                claimed_actor_id=claimed_actor_id,
+            )
+        except TokenError:
+            return ApiResponse.success(message="Impersonation session already ended.")
+        except ValueError as exc:
+            return ApiResponse.error(message=str(exc), status_code=400)
+
+        log_action(
+            action=AuditLog.Action.IMPERSONATE,
+            resource="User",
+            resource_id=str(target.pk),
+            description=(
+                f"Impersonation of {target.full_name} ({target.email}) ended"
+            ),
+            actor=actor,
+            school=None,
+            inherit_school=False,
+            metadata={
+                "phase": "end",
+                "session_id": token.get("impersonation_session"),
+                "target_email": target.email,
+                "target_role": target.role,
+                "school_id": str(target.school_id),
+                "school_name": target.school.name if target.school else None,
+            },
+            request=request,
+        )
+        return ApiResponse.success(
+            data={"user": UserLoginSerializer(target).data},
+            message="Impersonation ended.",
+        )
 
 
 class MeView(APIView):

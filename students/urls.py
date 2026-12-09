@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     ClassBulkStudentsView,
     ClassStudentsListView,
+    PlatformStudentListView,
     PromotionBatchDetailView,
     PromotionBatchListCreateView,
     PromotionBatchReverseView,
@@ -43,4 +44,10 @@ urlpatterns = [
     path("students/<uuid:pk>/enrollments/", StudentEnrollmentHistoryView.as_view(), name="student-enrollments"),
     path("class/<uuid:class_id>/students/", ClassStudentsListView.as_view(), name="class-students"),
 
+    # Platform superadmin — cross-school directory
+    path(
+        "platform/students/",
+        PlatformStudentListView.as_view(),
+        name="platform-student-list",
+    ),
 ]

@@ -260,3 +260,57 @@ class ResetPasswordSerializer(serializers.Serializer):
                 "password":"New password and confirm password do not match"
             })
         return data
+
+
+class PlatformStaffSerializer(serializers.ModelSerializer):
+    """Platform-superadmin projection of a staff profile, with school context."""
+
+    school_name = serializers.CharField(source="school.name", read_only=True)
+    school_code = serializers.CharField(
+        source="school.school_code", read_only=True, allow_null=True
+    )
+    user_id = serializers.SerializerMethodField()
+    user_email = serializers.SerializerMethodField()
+    position_names = serializers.SerializerMethodField()
+    profile_photo_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StaffProfile
+        fields = (
+            "id",
+            "employee_id",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "phone",
+            "role",
+            "status",
+            "employment_type",
+            "date_joined",
+            "address",
+            "user_id",
+            "user_email",
+            "school",
+            "school_name",
+            "school_code",
+            "position_names",
+            "profile_photo_url",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_user_id(self, obj):
+        return str(obj.user_id) if obj.user_id else None
+
+    def get_user_email(self, obj):
+        return obj.user.email if obj.user_id else None
+
+    def get_position_names(self, obj):
+        return [position.name for position in obj.positions.all()]
+
+    def get_profile_photo_url(self, obj):
+        request = self.context.get("request")
+        if obj.profile_photo and request:
+            return request.build_absolute_uri(obj.profile_photo.url)
+        return None

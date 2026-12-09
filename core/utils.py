@@ -59,6 +59,7 @@ def log_action(
     school=None,
     metadata=None,
     request=None,
+    inherit_school=True,
 ):
     """
     Helper to create an audit log entry from anywhere in the codebase.
@@ -73,13 +74,17 @@ def log_action(
             school=request.user.school,
             request=request,
         )
+
+    ``inherit_school=False`` keeps the entry platform-level (``school=None``)
+    even when the request is authenticated as a school user. Impersonation
+    logging uses this so school admins cannot see platform activity.
     """
     ip = None
     if request:
         ip = get_client_ip(request)
         if actor is None:
             actor = resolve_actor(request, actor)
-        if school is None and hasattr(request.user, "school"):
+        if inherit_school and school is None and hasattr(request.user, "school"):
             school = request.user.school
 
     AuditLog.objects.create(

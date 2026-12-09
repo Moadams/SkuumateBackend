@@ -5,6 +5,7 @@ from .views import (
     ActivateStaffUserAccountView,
     MyStaffProfileView,
     PermissionListView,
+    PlatformStaffListView,
     StaffDetailView,
     StaffExportView,
     StaffListCreateView,
@@ -64,6 +65,13 @@ urlpatterns = [
         "staff/<uuid:pk>/status/",
         UpdateStaffStatusView.as_view(),
         name="update-staff-status",
-    )
+    ),
+
+    # Platform superadmin — cross-school directory
+    path(
+        "platform/staff/",
+        PlatformStaffListView.as_view(),
+        name="platform-staff-list",
+    ),
 ]
 

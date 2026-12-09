@@ -148,6 +148,10 @@ REST_FRAMEWORK = {
         "password_reset": "10/hour",
         "password_reset_confirm": "30/hour",
         "school_registration": "10/hour",
+        "impersonation": "30/hour",
+        # Cross-school platform directories (students/staff) are heavier
+        # reads than a single school's list, so they get their own budget.
+        "platform_directory": "600/hour",
     },
 }
 
@@ -163,6 +167,11 @@ SIMPLE_JWT = {
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
 }
+
+# Impersonation tokens are deliberately short-lived support sessions and are
+# capped again on every refresh in accounts.serializers.
+IMPERSONATION_ACCESS_TOKEN_LIFETIME = timedelta(minutes=30)
+IMPERSONATION_REFRESH_TOKEN_LIFETIME = timedelta(hours=2)
 
 # ─── Email ─────────────────────────────────────
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="SkuuMate <noreply@skuumate.com>")

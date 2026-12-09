@@ -11,9 +11,10 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from academics.models import AcademicYear, ClassTeacher, SubjectTeacher, Term
-from core.mixins import AuditLogMixin, ExportMixin
+from core.filters import AnyFieldFilterBackend
+from core.mixins import AuditLogMixin, ExportMixin, OptionalPaginationMixin
 from core.models import AuditLog
-from core.permissions import IsAdminOrTeacher
+from core.permissions import IsAdminOrTeacher, IsSuperAdmin
 from core.responses import ApiResponse
 from core.school_permissions import school_permission
 from core.teacher_scope import (
@@ -34,6 +35,7 @@ from .serializers import (
     EnrollmentSerializer,
     EnrollStudentSerializer,
     IDCardRequestSerializer,
+    PlatformStudentSerializer,
     PromotionBatchSerializer,
     PromotionRequestSerializer,
     StudentCreateSerializer,
@@ -1118,4 +1120,42 @@ class PromotionBatchReverseView(APIView):
         return ApiResponse.success(
             data=PromotionBatchSerializer(batch, context={"request": request}).data,
             message="Promotion reversed; the enrollments it created were removed.",
+        )
+
+
+class PlatformStudentListView(OptionalPaginationMixin, generics.ListAPIView):
+    """Platform superadmin — every student across every school.
+
+    Paginated by default (``?page`` / ``?page_size``); pass
+    ``?paginate=false`` to return the full list. Filter on any student
+    field or related path with plain ORM lookups, e.g.
+    ``?school__name__icontains=spring``, ``?status=active``,
+    ``?student_id__in=A,B``. ``?ordering=school__name,-last_name`` sorts.
+    """
+
+    permission_classes = (IsSuperAdmin,)
+    serializer_class = PlatformStudentSerializer
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "platform_directory"
+    filter_backends = (AnyFieldFilterBackend, SearchFilter)
+    filter_aliases = {"school_id": "school"}
+    search_fields = (
+        "first_name",
+        "last_name",
+        "other_names",
+        "student_id",
+        "email",
+        "school__name",
+        "school__school_code",
+    )
+
+    def get_queryset(self):
+        return (
+            Student.objects
+            .select_related("school")
+            .prefetch_related(
+                "enrollments__klass",
+                "enrollments__academic_year",
+            )
+            .order_by("school__name", "last_name", "first_name")
         )

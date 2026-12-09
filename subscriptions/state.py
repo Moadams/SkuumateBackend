@@ -31,6 +31,8 @@ ALWAYS_REACHABLE_URL_NAMES = frozenset({
     "reset-password-confirm",
     "change-password",
     "change-user-password",
+    "impersonate-user",
+    "end-impersonation",
     # Health checks and public package browsing.
     "health-check",
     "plan-list",

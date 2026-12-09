@@ -65,7 +65,7 @@ Table core_auditlog {
   id uuid [pk]
   school_id uuid [null, ref: > schools_school.id]
   actor_id uuid [null, ref: > accounts_user.id]
-  action varchar(20) [note: 'create | update | delete | login | logout | other']
+  action varchar(20) [note: 'create | update | delete | login | logout | impersonate | other']
   resource varchar(100)
   resource_id varchar(100)
   description text

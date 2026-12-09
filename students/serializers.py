@@ -653,3 +653,53 @@ class PromotionBatchSerializer(serializers.ModelSerializer):
 
     def get_counts(self, obj):
         return obj.outcome_counts()
+
+
+class PlatformStudentSerializer(serializers.ModelSerializer):
+    """Platform-superadmin projection of a student, with school context."""
+
+    school_name = serializers.CharField(source="school.name", read_only=True)
+    school_code = serializers.CharField(
+        source="school.school_code", read_only=True, allow_null=True
+    )
+    profile_photo_url = serializers.SerializerMethodField()
+    current_class = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Student
+        fields = (
+            "id",
+            "student_id",
+            "first_name",
+            "last_name",
+            "other_names",
+            "full_name",
+            "email",
+            "phone_number",
+            "gender",
+            "date_of_birth",
+            "status",
+            "admission_date",
+            "previous_school",
+            "school",
+            "school_name",
+            "school_code",
+            "current_class",
+            "profile_photo_url",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_profile_photo_url(self, obj):
+        request = self.context.get("request")
+        if obj.profile_photo and request:
+            return request.build_absolute_uri(obj.profile_photo.url)
+        return None
+
+    def get_current_class(self, obj):
+        # Relies on the view prefetching enrollments (klass, academic_year)
+        # so a page of students costs no extra per-row queries.
+        for enrollment in obj.enrollments.all():
+            if enrollment.is_active and enrollment.academic_year.is_current:
+                return enrollment.klass.name
+        return None

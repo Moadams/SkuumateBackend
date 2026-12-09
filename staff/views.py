@@ -6,12 +6,14 @@ from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import User
-from core.mixins import AuditLogMixin, ExportMixin
+from core.filters import AnyFieldFilterBackend
+from core.mixins import AuditLogMixin, ExportMixin, OptionalPaginationMixin
 from core.models import AuditLog
-from core.permissions import IsTeacher, effective_keys
+from core.permissions import IsSuperAdmin, IsTeacher, effective_keys
 from core.responses import ApiResponse
 from core.school_permissions import school_permission
 from core.utils import log_action
@@ -21,6 +23,7 @@ from subscriptions.permissions import HasExportAccess
 from .filters import StaffProfileFilter
 from .models import PERMISSION_CHOICES, PermissionKey, StaffPosition, StaffProfile
 from .serializers import (
+    PlatformStaffSerializer,
     StaffCreationSerializer,
     StaffListSerializer,
     StaffPositionSerializer,
@@ -533,4 +536,41 @@ class ActivateStaffUserAccountView(APIView):
 
         return ApiResponse.success(
             message=f"User account for '{staff_profile.full_name}' activated successfully."
+        )
+
+
+class PlatformStaffListView(OptionalPaginationMixin, generics.ListAPIView):
+    """Platform superadmin — every staff profile across every school.
+
+    Paginated by default (``?page`` / ``?page_size``); pass
+    ``?paginate=false`` to return the full list. Filter on any staff field
+    or related path with plain ORM lookups, e.g.
+    ``?school__name__icontains=spring``, ``?status=active``,
+    ``?user__email__iendswith=@spring.edu``. ``?ordering=school__name,-
+    date_joined`` sorts.
+    """
+
+    permission_classes = (IsSuperAdmin,)
+    serializer_class = PlatformStaffSerializer
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "platform_directory"
+    filter_backends = (AnyFieldFilterBackend, SearchFilter)
+    filter_aliases = {"school_id": "school"}
+    search_fields = (
+        "first_name",
+        "last_name",
+        "employee_id",
+        "email",
+        "phone",
+        "user__email",
+        "school__name",
+        "school__school_code",
+    )
+
+    def get_queryset(self):
+        return (
+            StaffProfile.objects
+            .select_related("school", "user")
+            .prefetch_related("positions")
+            .order_by("school__name", "last_name", "first_name")
         )

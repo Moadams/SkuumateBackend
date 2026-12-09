@@ -75,6 +75,42 @@ class AuditLogMixin:
         instance.delete()
 
 
+class OptionalPaginationMixin:
+    """List views that paginate by default but can return every row.
+
+    ``GET ...?paginate=false`` (also ``0``, ``no``, ``off``) disables
+    pagination for that request; anything else uses the view's
+    ``pagination_class`` (``StandardPagination`` by default). Drop this on
+    any ``generics.ListAPIView`` and its ``list()`` returns the usual
+    ``ApiResponse`` envelope with a bare list in the unpaginated branch,
+    matching the rest of the project's list endpoints.
+    """
+
+    pagination_param = "paginate"
+    unpaginated_values = frozenset({"false", "0", "no", "off"})
+
+    def pagination_disabled(self):
+        raw_value = self.request.query_params.get(self.pagination_param)
+        return (
+            raw_value is not None
+            and raw_value.strip().lower() in self.unpaginated_values
+        )
+
+    def paginate_queryset(self, queryset):
+        if self.pagination_disabled():
+            return None
+        return super().paginate_queryset(queryset)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return ApiResponse.success(data=serializer.data)
+
+
 class ExportMixin:
     """
     Adds an /export/ action to any ListAPIView or ViewSet.
