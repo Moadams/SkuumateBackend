@@ -138,6 +138,48 @@ class PromotionService:
             )
 
         Promotion.objects.bulk_create(items)
+
+        # Best-effort in-app notifications for promoted students.
+        try:
+            from communications.models import InAppNotification
+            from communications.services.in_app import InAppNotificationService
+            from students.models import Student
+
+            promoted_ids = [
+                item.student_id for item in items
+                if item.outcome == Promotion.Outcome.PROMOTED
+            ]
+            if promoted_ids:
+                students_by_id = {
+                    s.id: s for s in Student.objects.filter(pk__in=promoted_ids).select_related('user_account')
+                }
+                for item in items:
+                    if item.outcome != Promotion.Outcome.PROMOTED:
+                        continue
+                    student = students_by_id.get(item.student_id)
+                    if not student:
+                        continue
+                    InAppNotificationService.notify_student_and_guardians(
+                        school=school,
+                        student=student,
+                        actor=promoted_by,
+                        category=InAppNotification.Category.ACADEMICS,
+                        title='Student promoted',
+                        body=f'{student.full_name} was promoted to {to_class.name} ({to_academic_year.name}).',
+                        action_url=f'/students/{student.id}',
+                        action_label='View student',
+                        metadata={
+                            'source': 'promotion',
+                            'batch_id': str(batch.id),
+                            'student_id': str(student.id),
+                            'to_class_id': str(to_class.id),
+                            'to_academic_year_id': str(to_academic_year.id),
+                        },
+                        dedupe_key=f'promotion:{batch.id}:{student.id}',
+                    )
+        except Exception:
+            pass
+
         return batch
 
     @classmethod

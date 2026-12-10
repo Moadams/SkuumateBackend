@@ -3,10 +3,14 @@ from rest_framework import serializers
 from core.tenant_serializers import SchoolRelatedFieldsMixin
 
 from .models import (
-    NotificationProvider, NotificationTemplate,
-    Notification, NotificationRecipient,
-    SMSBundle, SMSPurchase, SMSLedgerEntry,
     InAppNotification,
+    Notification,
+    NotificationProvider,
+    NotificationRecipient,
+    NotificationTemplate,
+    SMSBundle,
+    SMSLedgerEntry,
+    SMSPurchase,
 )
 from .services.sender import NotificationSender
 
@@ -363,3 +367,13 @@ class InAppNotificationSerializer(serializers.ModelSerializer):
             return None
         name = f"{actor.first_name} {actor.last_name}".strip()
         return name or actor.email
+
+class NotificationPreferenceSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=InAppNotification.Category.choices)
+    label = serializers.CharField(read_only=True)
+    in_app_enabled = serializers.BooleanField()
+
+
+class NotificationPreferenceUpdateSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=InAppNotification.Category.choices)
+    in_app_enabled = serializers.BooleanField()

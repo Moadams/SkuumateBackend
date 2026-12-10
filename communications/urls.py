@@ -19,6 +19,9 @@ from .views import (
     InAppNotificationUnreadCountView,
     InAppNotificationMarkReadView,
     InAppNotificationMarkAllReadView,
+    InAppNotificationMarkUnreadView,
+    InAppNotificationDeleteView,
+    InAppNotificationPreferenceListView,
 )
 
 urlpatterns = [
@@ -60,5 +63,8 @@ urlpatterns = [
     path("inbox/", InAppNotificationListView.as_view(), name="inapp-notification-list"),
     path("inbox/unread-count/", InAppNotificationUnreadCountView.as_view(), name="inapp-notification-unread-count"),
     path("inbox/read-all/", InAppNotificationMarkAllReadView.as_view(), name="inapp-notification-read-all"),
+    path("inbox/preferences/", InAppNotificationPreferenceListView.as_view(), name="inapp-notification-preferences"),
     path("inbox/<uuid:pk>/read/", InAppNotificationMarkReadView.as_view(), name="inapp-notification-read"),
+    path("inbox/<uuid:pk>/unread/", InAppNotificationMarkUnreadView.as_view(), name="inapp-notification-unread"),
+    path("inbox/<uuid:pk>/", InAppNotificationDeleteView.as_view(), name="inapp-notification-delete"),
 ]

@@ -12,6 +12,48 @@ from communications.models import InAppNotification
 
 class InAppNotificationService:
     @staticmethod
+    def _is_enabled(*, recipient, category):
+        from communications.models import NotificationPreference
+
+        pref = (
+            NotificationPreference.objects.filter(user=recipient, category=category)
+            .only("in_app_enabled")
+            .first()
+        )
+        return True if pref is None else bool(pref.in_app_enabled)
+
+    @classmethod
+    def get_preferences(cls, *, user):
+        from communications.models import NotificationPreference
+
+        existing = {
+            p.category: p.in_app_enabled
+            for p in NotificationPreference.objects.filter(user=user)
+        }
+        return [
+            {
+                "category": value,
+                "label": label,
+                "in_app_enabled": existing.get(value, True),
+            }
+            for value, label in InAppNotification.Category.choices
+        ]
+
+    @classmethod
+    def set_preference(cls, *, user, category, in_app_enabled):
+        from communications.models import NotificationPreference
+
+        valid = {c for c, _ in InAppNotification.Category.choices}
+        if category not in valid:
+            raise ValueError("Unknown notification category.")
+        pref, _ = NotificationPreference.objects.update_or_create(
+            user=user,
+            category=category,
+            defaults={"in_app_enabled": bool(in_app_enabled)},
+        )
+        return pref
+
+    @staticmethod
     def notify_user(
         *,
         recipient,
@@ -28,11 +70,14 @@ class InAppNotificationService:
 
         ``school`` defaults to the recipient's school when omitted. Pass
         ``school=None`` explicitly only for true platform-wide notices.
+        Returns ``None`` when the recipient has disabled the category.
         """
         if recipient is None or not getattr(recipient, "is_authenticated", True):
             raise ValueError("A recipient user is required.")
 
         resolved_school = school if school is not None else getattr(recipient, "school", None)
+        if not InAppNotificationService._is_enabled(recipient=recipient, category=category):
+            return None
         return InAppNotification.objects.create(
             school=resolved_school,
             recipient=recipient,
@@ -59,7 +104,9 @@ class InAppNotificationService:
             if recipient_id is None or recipient_id in seen:
                 continue
             seen.add(recipient_id)
-            created.append(cls.notify_user(recipient=recipient, **kwargs))
+            row = cls.notify_user(recipient=recipient, **kwargs)
+            if row is not None:
+                created.append(row)
         return created
 
     @staticmethod
@@ -70,6 +117,17 @@ class InAppNotificationService:
             return notification
         notification.is_read = True
         notification.read_at = timezone.now()
+        notification.save(update_fields=["is_read", "read_at", "updated_at"])
+        return notification
+
+    @staticmethod
+    def mark_unread(*, notification, user):
+        if notification.recipient_id != user.id:
+            raise PermissionError("You may not modify this notification.")
+        if not notification.is_read:
+            return notification
+        notification.is_read = False
+        notification.read_at = None
         notification.save(update_fields=["is_read", "read_at", "updated_at"])
         return notification
 
@@ -206,7 +264,7 @@ class InAppNotificationService:
                         metadata__audience="student",
                     ).exists()
                     if not exists:
-                        notifications.append(cls.notify_user(
+                        row = cls.notify_user(
                             recipient=student_user,
                             school=report.school,
                             actor=None,
@@ -216,7 +274,9 @@ class InAppNotificationService:
                             action_url=action_url,
                             action_label="View report",
                             metadata={**metadata, "audience": "student"},
-                        ))
+                        )
+                        if row:
+                            notifications.append(row)
 
             for guardian in guardians_by_student.get(report.student_id, []):
                 user = getattr(guardian, "user_account", None)
@@ -233,7 +293,7 @@ class InAppNotificationService:
                     metadata__audience="guardian",
                 ).exists()
                 if not exists:
-                    notifications.append(cls.notify_user(
+                    row = cls.notify_user(
                         recipient=user,
                         school=report.school,
                         actor=None,
@@ -243,5 +303,68 @@ class InAppNotificationService:
                         action_url=action_url,
                         action_label="View report",
                         metadata={**metadata, "audience": "guardian", "guardian_id": str(guardian.id)},
-                    ))
+                    )
+                    if row:
+                        notifications.append(row)
+        return notifications
+
+    @classmethod
+    def _student_recipients(cls, *, school, student):
+        # Student account + linked guardian accounts (active only).
+        from guardian.models import GuardianStudent
+
+        recipients = []
+        seen = set()
+        student_user = getattr(student, "user_account", None)
+        if student_user and getattr(student_user, "is_active", False):
+            seen.add(student_user.id)
+            recipients.append(("student", student_user, None))
+
+        links = (
+            GuardianStudent.objects.filter(student_id=student.id, school=school)
+            .select_related("guardian__user_account")
+        )
+        for link in links:
+            user = getattr(link.guardian, "user_account", None)
+            if user and getattr(user, "is_active", False) and user.id not in seen:
+                seen.add(user.id)
+                recipients.append(("guardian", user, str(link.guardian_id)))
+        return recipients
+
+    @classmethod
+    def notify_student_and_guardians(cls, *, school, student, title, body="", category=InAppNotification.Category.GENERAL, actor=None, action_url="", action_label="", metadata=None, dedupe_key=None):
+        """Notify a student's user account and guardian user accounts.
+
+        If ``dedupe_key`` is provided, it is stored in metadata as
+        ``dedupe_key`` and used to avoid duplicate rows per recipient.
+        """
+        notifications = []
+        base_meta = dict(metadata or {})
+        if dedupe_key:
+            base_meta["dedupe_key"] = str(dedupe_key)
+        for audience, user, guardian_id in cls._student_recipients(school=school, student=student):
+            meta = {**base_meta, "audience": audience, "student_id": str(student.id)}
+            if guardian_id:
+                meta["guardian_id"] = guardian_id
+            if dedupe_key:
+                exists = InAppNotification.objects.filter(
+                    recipient=user,
+                    metadata__dedupe_key=str(dedupe_key),
+                    metadata__audience=audience,
+                ).exists()
+                if exists:
+                    continue
+            row = cls.notify_user(
+                recipient=user,
+                school=school,
+                actor=actor,
+                category=category,
+                title=title,
+                body=body,
+                action_url=action_url,
+                action_label=action_label,
+                metadata=meta,
+            )
+            if row:
+                notifications.append(row)
         return notifications

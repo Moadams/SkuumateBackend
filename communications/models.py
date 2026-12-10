@@ -439,3 +439,33 @@ class InAppNotification(TimestampedModel):
 
     def __str__(self):
         return f"{self.title} -> {self.recipient_id}"
+
+    @property
+    def is_unread(self):
+        return not self.is_read
+
+
+class NotificationPreference(TimestampedModel):
+    # Per-user in-app notification preference. Missing row means enabled.
+    user = models.ForeignKey(
+        'accounts.User',
+        on_delete=models.CASCADE,
+        related_name='notification_preferences',
+    )
+    category = models.CharField(
+        max_length=20, choices=InAppNotification.Category.choices
+    )
+    in_app_enabled = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'category'], name='unique_notification_preference'
+            )
+        ]
+        indexes = [
+            models.Index(fields=['user', 'category'], name='notif_pref_user_cat_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.user_id}:{self.category}={self.in_app_enabled}'

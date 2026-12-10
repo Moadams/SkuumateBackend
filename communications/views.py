@@ -27,6 +27,7 @@ from .serializers import (
     SMSBundleSerializer, SMSPurchaseCreateSerializer, SMSPurchaseSerializer,
     SMSLedgerEntrySerializer, SMSSentHistorySerializer,
     InAppNotificationSerializer,
+    NotificationPreferenceSerializer, NotificationPreferenceUpdateSerializer,
 )
 from .filters import (
     NotificationProviderFilter, NotificationTemplateFilter, NotificationFilter,
@@ -653,3 +654,54 @@ class InAppNotificationMarkAllReadView(APIView):
             data={"updated_count": updated},
             message="Notifications marked as read.",
         )
+
+
+class InAppNotificationMarkUnreadView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request, pk):
+        try:
+            notification = InAppNotification.objects.get(pk=pk, recipient=request.user)
+        except InAppNotification.DoesNotExist:
+            return ApiResponse.error(message="Notification not found.", status_code=status.HTTP_404_NOT_FOUND)
+        updated = InAppNotificationService.mark_unread(notification=notification, user=request.user)
+        return ApiResponse.success(
+            data=InAppNotificationSerializer(updated).data,
+            message="Notification marked as unread.",
+        )
+
+
+class InAppNotificationDeleteView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def delete(self, request, pk):
+        deleted, _ = InAppNotification.objects.filter(pk=pk, recipient=request.user).delete()
+        if not deleted:
+            return ApiResponse.error(message="Notification not found.", status_code=status.HTTP_404_NOT_FOUND)
+        return ApiResponse.success(message="Notification deleted.")
+
+
+class InAppNotificationPreferenceListView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        data = InAppNotificationService.get_preferences(user=request.user)
+        return ApiResponse.success(data=data, message="Notification preferences retrieved.")
+
+    def put(self, request):
+        serializer = NotificationPreferenceUpdateSerializer(data=request.data, many=isinstance(request.data, list))
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data
+        if isinstance(items, dict):
+            items = [items]
+        for item in items:
+            InAppNotificationService.set_preference(
+                user=request.user,
+                category=item["category"],
+                in_app_enabled=item["in_app_enabled"],
+            )
+        data = InAppNotificationService.get_preferences(user=request.user)
+        return ApiResponse.success(data=data, message="Notification preferences updated.")
+
+    def patch(self, request):
+        return self.put(request)

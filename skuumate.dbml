@@ -927,6 +927,19 @@ Table communications_inappnotification {
   }
 }
 
+Table communications_notificationpreference {
+  id uuid [pk]
+  user_id uuid [ref: > accounts_user.id]
+  category varchar(20) [note: 'general | announcement | report | attendance | finance | academics | system']
+  in_app_enabled boolean [default: true]
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (user_id, category) [unique, name: 'unique_notification_preference']
+  }
+}
+
 Table communications_reportdelivery {
   id uuid [pk]
   school_id uuid [ref: > schools_school.id]

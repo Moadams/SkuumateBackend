@@ -207,6 +207,52 @@ class InAppNotificationApiTests(APITestCase):
         self.assertEqual(len(data["results"]), 2)
         self.assertEqual(data["page_size"], 2)
 
+    def test_mark_unread_and_delete(self):
+        n = InAppNotificationService.notify_user(recipient=self.user, title="A")
+        InAppNotificationService.mark_read(notification=n, user=self.user)
+        self._auth(self.user)
+        resp = self.client.post(f"/api/v1/communications/inbox/{n.id}/unread/")
+        self.assertEqual(resp.status_code, 200)
+        n.refresh_from_db()
+        self.assertFalse(n.is_read)
+        self.assertIsNone(n.read_at)
+
+        resp = self.client.delete(f"/api/v1/communications/inbox/{n.id}/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(InAppNotification.objects.filter(pk=n.id).exists())
+
+    def test_cannot_delete_other_users_notification(self):
+        n = InAppNotificationService.notify_user(recipient=self.other, title="A")
+        self._auth(self.user)
+        resp = self.client.delete(f"/api/v1/communications/inbox/{n.id}/")
+        self.assertEqual(resp.status_code, 404)
+        self.assertTrue(InAppNotification.objects.filter(pk=n.id).exists())
+
+    def test_preferences_list_and_update(self):
+        self._auth(self.user)
+        resp = self.client.get('/api/v1/communications/inbox/preferences/')
+        self.assertEqual(resp.status_code, 200)
+        cats = {row['category'] for row in resp.data['data']}
+        self.assertIn('finance', cats)
+        self.assertTrue(all(row['in_app_enabled'] for row in resp.data['data']))
+
+        resp = self.client.put('/api/v1/communications/inbox/preferences/', {
+            'category': 'finance', 'in_app_enabled': False
+        }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        finance = [r for r in resp.data['data'] if r['category'] == 'finance'][0]
+        self.assertFalse(finance['in_app_enabled'])
+
+        # muted category should not create rows
+        row = InAppNotificationService.notify_user(
+            recipient=self.user, title='Money', category=InAppNotification.Category.FINANCE
+        )
+        self.assertIsNone(row)
+        self.assertEqual(
+            InAppNotification.objects.filter(recipient=self.user, category='finance').count(), 0
+        )
+
+
 
 class BroadcastInAppMirrorTests(TestCase):
     """Queuing a broadcast must also land in the recipients' in-app inboxes."""
