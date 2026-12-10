@@ -905,6 +905,28 @@ Table communications_smsledgerentry {
   updated_at timestamptz
 }
 
+Table communications_inappnotification {
+  id uuid [pk]
+  school_id uuid [null, ref: > schools_school.id]
+  recipient_id uuid [ref: > accounts_user.id]
+  actor_id uuid [null, ref: > accounts_user.id]
+  category varchar(20) [default: 'general', note: 'general | announcement | report | attendance | finance | academics | system']
+  title varchar(200)
+  body text
+  action_url varchar(500)
+  action_label varchar(80)
+  metadata jsonb
+  is_read boolean [default: false]
+  read_at timestamptz [null]
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (recipient_id, is_read, created_at) [name: 'inapp_recipient_read_idx']
+    (recipient_id, created_at) [name: 'inapp_recipient_created_idx']
+  }
+}
+
 Table communications_reportdelivery {
   id uuid [pk]
   school_id uuid [ref: > schools_school.id]
@@ -1145,6 +1167,7 @@ TableGroup communications {
   communications_smswallet
   communications_smspurchase
   communications_smsledgerentry
+  communications_inappnotification
 }
 
 TableGroup subscriptions {

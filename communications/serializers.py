@@ -6,6 +6,7 @@ from .models import (
     NotificationProvider, NotificationTemplate,
     Notification, NotificationRecipient,
     SMSBundle, SMSPurchase, SMSLedgerEntry,
+    InAppNotification,
 )
 from .services.sender import NotificationSender
 
@@ -341,3 +342,24 @@ class SMSSentHistorySerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+class InAppNotificationSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+    school_name = serializers.CharField(source='school.name', read_only=True, allow_null=True)
+    category_display = serializers.CharField(source='get_category_display', read_only=True)
+
+    class Meta:
+        model = InAppNotification
+        fields = [
+            'id', 'school', 'school_name', 'category', 'category_display',
+            'title', 'body', 'action_url', 'action_label', 'metadata',
+            'is_read', 'read_at', 'actor', 'actor_name', 'created_at', 'updated_at',
+        ]
+        read_only_fields = fields
+
+    def get_actor_name(self, obj):
+        actor = obj.actor
+        if not actor:
+            return None
+        name = f"{actor.first_name} {actor.last_name}".strip()
+        return name or actor.email

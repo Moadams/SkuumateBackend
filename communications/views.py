@@ -2,6 +2,7 @@ from core.school_permissions import school_permission
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics, status
 from rest_framework.filters import SearchFilter, OrderingFilter
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from core.exceptions import PaymentGatewayError
@@ -16,6 +17,7 @@ from .models import (
     NotificationProvider, NotificationTemplate,
     Notification, NotificationRecipient,
     SMSBundle, SMSPurchase, SMSLedgerEntry,
+    InAppNotification,
 )
 from .serializers import (
     NotificationProviderSerializer, NotificationTemplateSerializer,
@@ -24,15 +26,18 @@ from .serializers import (
     NotificationRecipientSerializer, SendTestSerializer,
     SMSBundleSerializer, SMSPurchaseCreateSerializer, SMSPurchaseSerializer,
     SMSLedgerEntrySerializer, SMSSentHistorySerializer,
+    InAppNotificationSerializer,
 )
 from .filters import (
     NotificationProviderFilter, NotificationTemplateFilter, NotificationFilter,
     SMSPurchaseFilter, SMSHistoryFilter, SMSLedgerFilter,
+    InAppNotificationFilter,
 )
 from .services.broadcast import BroadcastService, BroadcastValidationError
 from .services.email_service import EmailService
 from .services.sms_service import SMSService
 from .services.sms_credits import SMSCreditService
+from .services.in_app import InAppNotificationService
 
 
 # ─── Providers ─────────────────────────────────────────────────────
@@ -578,3 +583,73 @@ class SMSLedgerListView(generics.ListAPIView):
             return self.get_paginated_response(serializer.data)
         serializer = self.get_serializer(queryset, many=True)
         return ApiResponse.success(data=serializer.data)
+
+# ─── In-app inbox (per authenticated user) ───────────────────────────────
+
+class InAppNotificationListView(generics.ListAPIView):
+    """Authenticated user's in-app inbox. Scoped strictly to the caller."""
+
+    permission_classes = (IsAuthenticated,)
+    serializer_class = InAppNotificationSerializer
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filterset_class = InAppNotificationFilter
+    search_fields = ["title", "body"]
+    ordering_fields = ["created_at", "read_at", "category", "is_read"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        return InAppNotification.objects.filter(
+            recipient=self.request.user
+        ).select_related("actor", "school")
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return ApiResponse.success(data=serializer.data)
+
+
+class InAppNotificationUnreadCountView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        qs = InAppNotification.objects.filter(recipient=request.user, is_read=False)
+        return ApiResponse.success(
+            data={"unread_count": qs.count()},
+            message="Unread count retrieved.",
+        )
+
+
+class InAppNotificationMarkReadView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request, pk):
+        try:
+            notification = InAppNotification.objects.get(
+                pk=pk, recipient=request.user
+            )
+        except InAppNotification.DoesNotExist:
+            return ApiResponse.error(
+                message="Notification not found.", status_code=status.HTTP_404_NOT_FOUND
+            )
+        updated = InAppNotificationService.mark_read(
+            notification=notification, user=request.user
+        )
+        return ApiResponse.success(
+            data=InAppNotificationSerializer(updated).data,
+            message="Notification marked as read.",
+        )
+
+
+class InAppNotificationMarkAllReadView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request):
+        updated = InAppNotificationService.mark_all_read(user=request.user)
+        return ApiResponse.success(
+            data={"updated_count": updated},
+            message="Notifications marked as read.",
+        )

@@ -375,3 +375,67 @@ class SMSLedgerEntry(TimestampedModel):
 
     def __str__(self):
         return f"{self.get_kind_display()}: {self.credits:+d} ({self.school.name})"
+
+
+class InAppNotification(TimestampedModel):
+    """A notification delivered to a specific user's in-app inbox.
+
+    This is separate from ``Notification``/``NotificationRecipient`` which model
+    outbound SMS/email broadcast campaigns. In-app notifications are
+    per-recipient, readable, and scoped to the recipient's own account.
+    """
+
+    class Category(models.TextChoices):
+        GENERAL = "general", "General"
+        ANNOUNCEMENT = "announcement", "Announcement"
+        REPORT = "report", "Report"
+        ATTENDANCE = "attendance", "Attendance"
+        FINANCE = "finance", "Finance"
+        ACADEMICS = "academics", "Academics"
+        SYSTEM = "system", "System"
+
+    school = models.ForeignKey(
+        "schools.School",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="in_app_notifications",
+    )
+    recipient = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.CASCADE,
+        related_name="in_app_notifications",
+    )
+    actor = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="triggered_in_app_notifications",
+    )
+    category = models.CharField(
+        max_length=20, choices=Category.choices, default=Category.GENERAL
+    )
+    title = models.CharField(max_length=200)
+    body = models.TextField(blank=True)
+    action_url = models.CharField(max_length=500, blank=True)
+    action_label = models.CharField(max_length=80, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["recipient", "is_read", "-created_at"],
+                name="inapp_recipient_read_idx",
+            ),
+            models.Index(
+                fields=["recipient", "-created_at"],
+                name="inapp_recipient_created_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.title} -> {self.recipient_id}"
