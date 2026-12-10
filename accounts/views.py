@@ -39,13 +39,13 @@ from .serializers import (
     UserUpdateSerializer,
 )
 from .services import ImpersonationService
+from .throttles import LoginRateThrottle
 
 logger = logging.getLogger(__name__)
 
 class LoginView(APIView):
     permission_classes = (AllowAny,)
-    throttle_classes = (ScopedRateThrottle,)
-    throttle_scope = "login"
+    throttle_classes = (LoginRateThrottle,)
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
