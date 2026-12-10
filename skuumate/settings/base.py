@@ -126,6 +126,11 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "core.exceptions.custom_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardPagination",
     "PAGE_SIZE": 10,
+    # Number of trusted reverse-proxy hops in front of the app. DRF uses it
+    # to read the real client address from X-Forwarded-For; without it every
+    # user behind the proxy shares one throttle bucket. Raise to 2 only when
+    # a CDN sits in front of the web server.
+    "NUM_PROXIES": config("NUM_PROXIES", default=1, cast=int),
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.SearchFilter",
@@ -142,9 +147,10 @@ REST_FRAMEWORK = {
         "student_verify": "600/hour",
         "guardian_students": "600/hour",
         # Public auth endpoints. These replace (not add to) the default anon
-        # throttle, so keep them tight enough to slow credential stuffing
-        # while still tolerating a staff room behind one NAT address.
-        "login": "10/min",
+        # throttle. Login is keyed per (client IP, email) and uses a short
+        # window, so one account or one NAT address cannot lock out everyone
+        # and a tripped limit clears in seconds rather than a minute.
+        "login": config("LOGIN_THROTTLE_RATE", default="10/15sec"),
         "password_reset": "10/hour",
         "password_reset_confirm": "30/hour",
         "school_registration": "10/hour",
