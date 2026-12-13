@@ -15,6 +15,19 @@ MAX_REQUEST_BODY_SIZE = config(
     "MAX_REQUEST_BODY_SIZE", default=50 * 1024 * 1024, cast=int
 )
 
+# ── Audit trail ────────────────────────────────────────────────────────────
+# Generic write-request entries are queued and written by a daemon thread so
+# the API response is never waiting on an audit insert. Set to False only in
+# environments that need synchronous writes (tests do this already).
+AUDIT_LOG_ASYNC = config("AUDIT_LOG_ASYNC", default=True, cast=bool)
+# Bounded queue: when the writer cannot keep up, events are dropped instead of
+# letting request threads block on audit persistence.
+AUDIT_LOG_QUEUE_SIZE = config("AUDIT_LOG_QUEUE_SIZE", default=1000, cast=int)
+# Retention for the purge_audit_logs management command (run daily via cron).
+AUDIT_LOG_RETENTION_DAYS = config(
+    "AUDIT_LOG_RETENTION_DAYS", default=90, cast=int
+)
+
 # ─── Application definition ────────────────────────────────────────
 DJANGO_APPS = [
     "django.contrib.admin",
@@ -55,6 +68,9 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     "core.middleware.RequestLoggingMiddleware",
+    # Must sit inside RequestLoggingMiddleware (it reads request.request_id)
+    # and outside SubscriptionMiddleware so it still records denied writes.
+    "core.middleware.AuditLogMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "core.middleware.RequestSizeLimitMiddleware",
     "corsheaders.middleware.CorsMiddleware",

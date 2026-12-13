@@ -65,13 +65,23 @@ Table core_auditlog {
   id uuid [pk]
   school_id uuid [null, ref: > schools_school.id]
   actor_id uuid [null, ref: > accounts_user.id]
-  action varchar(20) [note: 'create | update | delete | login | logout | impersonate | other']
+  action varchar(20) [note: 'create | update | delete | login | login_failed | logout | password_reset | impersonate | other']
   resource varchar(100)
   resource_id varchar(100)
   description text
   metadata jsonb
   ip_address inet [null]
+  method varchar(10)
+  path varchar(255)
+  status_code smallint [null]
+  request_id varchar(32) [note: 'X-Request-ID, indexed']
+  duration_ms float [null]
   timestamp timestamptz
+
+  indexes {
+    (school_id, timestamp) [name: 'core_audit_school_time_idx']
+    (action, timestamp) [name: 'core_audit_action_time_idx']
+  }
 }
 
 // ============================================================

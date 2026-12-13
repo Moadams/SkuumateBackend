@@ -29,7 +29,9 @@ class AuditLog(models.Model):
         UPDATE = "update", "Update"
         DELETE = "delete", "Delete"
         LOGIN = "login", "Login"
+        LOGIN_FAILED = "login_failed", "Login failed"
         LOGOUT = "logout", "Logout"
+        PASSWORD_RESET = "password_reset", "Password reset"
         IMPERSONATE = "impersonate", "Impersonate"
         OTHER = "other", "Other"
 
@@ -57,10 +59,30 @@ class AuditLog(models.Model):
     description = models.TextField(blank=True)         # human-readable summary
     metadata = models.JSONField(default=dict, blank=True)  # optional extra data
     ip_address = models.GenericIPAddressField(null=True, blank=True)
+
+    # Request context. Business-rule entries written through ``log_action``
+    # and generic entries written by ``AuditLogMiddleware`` share these fields
+    # so the list view can filter on one shape.
+    method = models.CharField(max_length=10, blank=True)
+    path = models.CharField(max_length=255, blank=True)
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    request_id = models.CharField(max_length=32, blank=True, db_index=True)
+    duration_ms = models.FloatField(null=True, blank=True)
+
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ("-timestamp",)
+        indexes = (
+            models.Index(
+                fields=("school", "-timestamp"),
+                name="core_audit_school_time_idx",
+            ),
+            models.Index(
+                fields=("action", "-timestamp"),
+                name="core_audit_action_time_idx",
+            ),
+        )
 
     def __str__(self):
         return f"[{self.action}] {self.resource} by {self.actor} at {self.timestamp}"
