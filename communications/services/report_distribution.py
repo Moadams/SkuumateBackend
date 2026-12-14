@@ -211,6 +211,12 @@ class ReportDistributionService:
                         "reason": "SMS delivery failed.",
                     }
                 )
+        # Mirror into in-app inbox (deduped per report/audience).
+        try:
+            from communications.services.in_app import InAppNotificationService
+            InAppNotificationService.notify_report_published(reports=[report])
+        except Exception:
+            logger.exception("In-app report notification failed for report %s", report.pk)
         return sent, failures
 
     @classmethod
@@ -316,6 +322,12 @@ class ReportDistributionService:
             ReportDelivery.objects.bulk_create(
                 rows, ignore_conflicts=True, batch_size=200
             )
+
+        # Mirror published reports into the in-app inbox for guardian/student
+        # user accounts. This runs in the same transaction as queue creation.
+        from communications.services.in_app import InAppNotificationService
+
+        InAppNotificationService.notify_report_published(reports=reports)
         return len(rows)
 
     # ── Worker ────────────────────────────────────────────────────

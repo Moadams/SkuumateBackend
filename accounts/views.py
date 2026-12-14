@@ -4,6 +4,7 @@ import logging
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics
+from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
@@ -50,11 +51,25 @@ class LoginView(APIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
 
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError as exc:
+            self._log_failed_login(request, exc)
+            raise
 
         user = serializer.validated_data["user"]
         refresh = RefreshToken.for_user(user)
 
+        log_action(
+            action=AuditLog.Action.LOGIN,
+            resource="User",
+            resource_id=str(user.pk),
+            description=f"{user.full_name} ({user.email}) logged in",
+            actor=user,
+            school=user.school,
+            metadata={"email": user.email, "role": user.role},
+            request=request,
+        )
 
         return ApiResponse.success(
             data={
@@ -63,6 +78,30 @@ class LoginView(APIView):
                 "user": UserLoginSerializer(user).data,
             },
             message="Login successful",
+        )
+
+    @staticmethod
+    def _log_failed_login(request, exc):
+        """Record failed attempts without ever storing the submitted password."""
+        raw_email = request.data.get("email") if hasattr(request.data, "get") else ""
+        email = str(raw_email or "").strip()
+        target = (
+            User.objects.filter(email__iexact=email).first() if email else None
+        )
+
+        log_action(
+            action=AuditLog.Action.LOGIN_FAILED,
+            resource="User",
+            resource_id=str(target.pk) if target else "",
+            description=f"Failed login attempt for {email or 'unknown email'}",
+            actor=None,
+            school=target.school if target else None,
+            metadata={
+                "email": email,
+                "user_exists": target is not None,
+                "reason": getattr(exc, "detail", None),
+            },
+            request=request,
         )
 
 
@@ -331,6 +370,24 @@ class ForgotPasswordView(APIView):
 
         except User.DoesNotExist as e:
             logger.error(f"Forgot password request for {email}: {e}")
+            user = None
+
+        # Log both outcomes: a school admin should see reset attempts for their
+        # users, and the platform should see attempts against unknown emails.
+        log_action(
+            action=AuditLog.Action.PASSWORD_RESET,
+            resource="User",
+            resource_id=str(user.pk) if user else "",
+            description=f"Password reset requested for {email}",
+            actor=None,
+            school=user.school if user else None,
+            metadata={
+                "phase": "request",
+                "email": email,
+                "user_exists": user is not None,
+            },
+            request=request,
+        )
 
         return ApiResponse.success(message="If an account with that email exists, a password reset link has been sent.")
 
@@ -341,8 +398,29 @@ class ResetPasswordConfirmView(APIView):
 
     def post(self, request):
         serializer = ResetPasswordConfirmSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError:
+            log_action(
+                action=AuditLog.Action.PASSWORD_RESET,
+                resource="User",
+                description="Password reset rejected (invalid or expired link)",
+                metadata={"phase": "confirm", "outcome": "failed"},
+                request=request,
+            )
+            raise
+
+        user = serializer.save()
+        log_action(
+            action=AuditLog.Action.PASSWORD_RESET,
+            resource="User",
+            resource_id=str(user.pk),
+            description=f"Password reset completed for {user.email}",
+            actor=user,
+            school=user.school,
+            metadata={"phase": "confirm", "outcome": "success"},
+            request=request,
+        )
         return ApiResponse.success(message="Password reset successful.")
 
 

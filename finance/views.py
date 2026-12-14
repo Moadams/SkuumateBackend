@@ -229,6 +229,33 @@ class SchoolFeeInvoiceListCreateView(AuditLogMixin, generics.ListCreateAPIView):
     def get_audit_description(self, instance):
         return f"Student invoice {instance.id} created."
 
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        try:
+            from communications.models import InAppNotification
+            from communications.services.in_app import InAppNotificationService
+            from students.models import Student
+            student = Student.objects.filter(pk=instance.student_id).select_related('user_account').first()
+            if student:
+                InAppNotificationService.notify_student_and_guardians(
+                    school=instance.school,
+                    student=student,
+                    category=InAppNotification.Category.FINANCE,
+                    title='New invoice issued',
+                    body=f'Invoice {instance.invoice_number} for {instance.total_amount} is due.',
+                    action_url=f'/finance/invoices/{instance.id}',
+                    action_label='View invoice',
+                    metadata={
+                        'source': 'invoice_created',
+                        'invoice_id': str(instance.id),
+                        'invoice_number': instance.invoice_number,
+                    },
+                    dedupe_key=f'invoice:{instance.id}',
+                )
+        except Exception:
+            pass
+        return instance
+
     def get_queryset(self):
         return SchoolFeeInvoice.objects.filter(
             school=self.request.user.school
@@ -366,6 +393,26 @@ class BulkInvoiceCreateView(APIView):
             metadata={"created": len(created), "skipped": len(skipped)},
         )
 
+        try:
+            from communications.models import InAppNotification
+            from communications.services.in_app import InAppNotificationService
+            for inv in SchoolFeeInvoice.objects.filter(pk__in=created).select_related('student__user_account'):
+                student = inv.student
+                if student:
+                    InAppNotificationService.notify_student_and_guardians(
+                        school=school,
+                        student=student,
+                        category=InAppNotification.Category.FINANCE,
+                        title='New invoice issued',
+                        body=f'Invoice {inv.invoice_number} for {inv.total_amount} is due.',
+                        action_url=f'/finance/invoices/{inv.id}',
+                        action_label='View invoice',
+                        metadata={'source': 'invoice_created', 'invoice_id': str(inv.id), 'invoice_number': inv.invoice_number},
+                        dedupe_key=f'invoice:{inv.id}',
+                    )
+        except Exception:
+            pass
+
         return ApiResponse.created(
             data={
                 "created_count": len(created),
@@ -423,6 +470,33 @@ class FeePaymentListCreateView(AuditLogMixin, generics.ListCreateAPIView):
             description=f"Payment of {payment.amount_paid} received for {payment.invoice.invoice_number}",
             request=self.request,
         )
+        try:
+            from communications.services.in_app import InAppNotificationService
+            from communications.models import InAppNotification
+            from students.models import Student
+            invoice = payment.invoice
+            student = Student.objects.filter(pk=invoice.student_id).select_related('user_account').first()
+            if student:
+                InAppNotificationService.notify_student_and_guardians(
+                    school=request.user.school,
+                    student=student,
+                    category=InAppNotification.Category.FINANCE,
+                    title='Payment received',
+                    body=f'Payment of {payment.amount_paid} was recorded for invoice {invoice.invoice_number}.',
+                    action_url=f'/finance/invoices/{invoice.id}',
+                    action_label='View invoice',
+                    metadata={
+                        'source': 'payment_recorded',
+                        'payment_id': str(payment.id),
+                        'invoice_id': str(invoice.id),
+                        'invoice_number': invoice.invoice_number,
+                    },
+                    dedupe_key=f'payment:{payment.id}',
+                )
+        except Exception:
+            # Notification delivery must not break payment recording.
+            pass
+
         return ApiResponse.created(
             data=FeePaymentListSerializer(payment).data,
             message="Payment recorded successfully.",

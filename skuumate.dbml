@@ -65,13 +65,23 @@ Table core_auditlog {
   id uuid [pk]
   school_id uuid [null, ref: > schools_school.id]
   actor_id uuid [null, ref: > accounts_user.id]
-  action varchar(20) [note: 'create | update | delete | login | logout | impersonate | other']
+  action varchar(20) [note: 'create | update | delete | login | login_failed | logout | password_reset | impersonate | other']
   resource varchar(100)
   resource_id varchar(100)
   description text
   metadata jsonb
   ip_address inet [null]
+  method varchar(10)
+  path varchar(255)
+  status_code smallint [null]
+  request_id varchar(32) [note: 'X-Request-ID, indexed']
+  duration_ms float [null]
   timestamp timestamptz
+
+  indexes {
+    (school_id, timestamp) [name: 'core_audit_school_time_idx']
+    (action, timestamp) [name: 'core_audit_action_time_idx']
+  }
 }
 
 // ============================================================
@@ -905,6 +915,41 @@ Table communications_smsledgerentry {
   updated_at timestamptz
 }
 
+Table communications_inappnotification {
+  id uuid [pk]
+  school_id uuid [null, ref: > schools_school.id]
+  recipient_id uuid [ref: > accounts_user.id]
+  actor_id uuid [null, ref: > accounts_user.id]
+  category varchar(20) [default: 'general', note: 'general | announcement | report | attendance | finance | academics | system']
+  title varchar(200)
+  body text
+  action_url varchar(500)
+  action_label varchar(80)
+  metadata jsonb
+  is_read boolean [default: false]
+  read_at timestamptz [null]
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (recipient_id, is_read, created_at) [name: 'inapp_recipient_read_idx']
+    (recipient_id, created_at) [name: 'inapp_recipient_created_idx']
+  }
+}
+
+Table communications_notificationpreference {
+  id uuid [pk]
+  user_id uuid [ref: > accounts_user.id]
+  category varchar(20) [note: 'general | announcement | report | attendance | finance | academics | system']
+  in_app_enabled boolean [default: true]
+  created_at timestamptz
+  updated_at timestamptz
+
+  indexes {
+    (user_id, category) [unique, name: 'unique_notification_preference']
+  }
+}
+
 Table communications_reportdelivery {
   id uuid [pk]
   school_id uuid [ref: > schools_school.id]
@@ -1145,6 +1190,7 @@ TableGroup communications {
   communications_smswallet
   communications_smspurchase
   communications_smsledgerentry
+  communications_inappnotification
 }
 
 TableGroup subscriptions {

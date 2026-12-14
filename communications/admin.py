@@ -4,6 +4,7 @@ from .models import (
     NotificationProvider, NotificationTemplate,
     Notification, NotificationRecipient, ReportDelivery,
     SMSBundle, SMSWallet, SMSPurchase, SMSLedgerEntry,
+    InAppNotification, NotificationPreference,
 )
 
 
@@ -136,3 +137,19 @@ class SMSLedgerEntryAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(InAppNotification)
+class InAppNotificationAdmin(admin.ModelAdmin):
+    list_display = ["title", "recipient", "school", "category", "is_read", "created_at"]
+    list_filter = ["category", "is_read"]
+    search_fields = ["title", "body", "recipient__email"]
+    readonly_fields = ["read_at", "created_at", "updated_at"]
+    raw_id_fields = ["recipient", "actor", "school"]
+
+@admin.register(NotificationPreference)
+class NotificationPreferenceAdmin(admin.ModelAdmin):
+    list_display = ["user", "category", "in_app_enabled", "updated_at"]
+    list_filter = ["category", "in_app_enabled"]
+    search_fields = ["user__email"]
+    raw_id_fields = ["user"]

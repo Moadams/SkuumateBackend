@@ -19,6 +19,10 @@ DATABASES = {
 # the suite call real payment gateways. Pin it so tests are deterministic.
 INTEGRATION_MODE = "simulate"
 
+# Audit writes must be visible to the running test and must stay inside the
+# test transaction, so never hand them to the background worker here.
+AUDIT_LOG_ASYNC = False
+
 # ─── Email — prevent accidental sends ──────────────────────────────
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 

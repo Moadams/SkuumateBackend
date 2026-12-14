@@ -1,5 +1,12 @@
-from django.core.files.uploadedfile import UploadedFile
+import datetime
+import decimal
+import ipaddress
+import uuid
 
+from django.core.files.uploadedfile import UploadedFile
+from rest_framework.settings import api_settings
+
+from .logging import unwrap_request
 from .models import AuditLog
 
 REDACTED = "[REDACTED]"
@@ -47,6 +54,14 @@ def sanitize_audit_payload(data):
             "size": getattr(data, "size", None),
             "content_type": getattr(data, "content_type", None),
         }
+    # A JSONField cannot store these types, and audit metadata is assembled
+    # from validated serializer data, which contains UUIDs and dates.
+    if isinstance(data, uuid.UUID):
+        return str(data)
+    if isinstance(data, (datetime.datetime, datetime.date)):
+        return data.isoformat()
+    if isinstance(data, decimal.Decimal):
+        return str(data)
     return data
 
 
@@ -80,12 +95,18 @@ def log_action(
     logging uses this so school admins cannot see platform activity.
     """
     ip = None
+    method = ""
+    path = ""
+    request_id = ""
     if request:
         ip = get_client_ip(request)
         if actor is None:
             actor = resolve_actor(request, actor)
         if inherit_school and school is None and hasattr(request.user, "school"):
             school = request.user.school
+        method = getattr(request, "method", "") or ""
+        path = (getattr(request, "path", "") or "")[:255]
+        request_id = getattr(request, "request_id", "") or ""
 
     AuditLog.objects.create(
         action=action,
@@ -96,7 +117,18 @@ def log_action(
         school=school,
         metadata=sanitize_audit_payload(metadata) if metadata else {},
         ip_address=ip,
+        method=method,
+        path=path,
+        request_id=request_id,
     )
+
+    # A structured entry already describes this request. Tell the generic
+    # AuditLogMiddleware not to add a second, less useful row for it.
+    if request is not None:
+        django_request = unwrap_request(request)
+        if django_request is not None:
+            django_request._audit_logged = True
+
 
 def resolve_actor(request, actor):
     if actor is not None:
@@ -108,7 +140,28 @@ def resolve_actor(request, actor):
     return None
 
 def get_client_ip(request):
+    """Return a validated client address, honouring ``NUM_PROXIES``.
+
+    Mirrors DRF's throttle identity so the audit trail and the login throttle
+    agree on who the client is. An unparsable or spoofed value yields ``None``
+    rather than a ``GenericIPAddressField`` error on the audit insert.
+    """
     forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+    remote_addr = request.META.get("REMOTE_ADDR")
+    num_proxies = api_settings.NUM_PROXIES
+
     if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+        addresses = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if num_proxies is None:
+            candidate = "".join(forwarded_for.split())
+        elif num_proxies == 0 or not addresses:
+            candidate = remote_addr
+        else:
+            candidate = addresses[-min(num_proxies, len(addresses))]
+    else:
+        candidate = remote_addr
+
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except (TypeError, ValueError):
+        return None
