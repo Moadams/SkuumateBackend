@@ -617,6 +617,27 @@ class BroadcastService:
                     created_by=user,
                 )
 
+            # In-app mirror: create inbox rows for audience members that
+            # resolve to a user account (guardians/staff/users). Runs in the
+            # same transaction as the outbox so a failure rolls both back.
+            from communications.models import InAppNotification
+            from communications.services.in_app import InAppNotificationService
+
+            InAppNotificationService.notify_audience_members(
+                school=school,
+                audience=plan.members,
+                actor=user,
+                category=InAppNotification.Category.ANNOUNCEMENT,
+                title=title,
+                body=message_body,
+                metadata={
+                    "source": "broadcast",
+                    "notification_id": str(notification.id),
+                    "channel": notification.channel,
+                    "recipient_type": notification.recipient_type,
+                },
+            )
+
         return notification, plan
 
     # ── Worker ────────────────────────────────────────────────────

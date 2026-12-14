@@ -15,6 +15,13 @@ from .views import (
     SMSPurchaseListCreateView,
     SMSWalletView,
     SendTestNotificationView,
+    InAppNotificationListView,
+    InAppNotificationUnreadCountView,
+    InAppNotificationMarkReadView,
+    InAppNotificationMarkAllReadView,
+    InAppNotificationMarkUnreadView,
+    InAppNotificationDeleteView,
+    InAppNotificationPreferenceListView,
 )
 
 urlpatterns = [
@@ -51,4 +58,13 @@ urlpatterns = [
     ),
     path("sms/history/", SMSHistoryView.as_view(), name="sms-history"),
     path("sms/ledger/", SMSLedgerListView.as_view(), name="sms-ledger"),
+
+    # In-app notification inbox (per authenticated user)
+    path("inbox/", InAppNotificationListView.as_view(), name="inapp-notification-list"),
+    path("inbox/unread-count/", InAppNotificationUnreadCountView.as_view(), name="inapp-notification-unread-count"),
+    path("inbox/read-all/", InAppNotificationMarkAllReadView.as_view(), name="inapp-notification-read-all"),
+    path("inbox/preferences/", InAppNotificationPreferenceListView.as_view(), name="inapp-notification-preferences"),
+    path("inbox/<uuid:pk>/read/", InAppNotificationMarkReadView.as_view(), name="inapp-notification-read"),
+    path("inbox/<uuid:pk>/unread/", InAppNotificationMarkUnreadView.as_view(), name="inapp-notification-unread"),
+    path("inbox/<uuid:pk>/", InAppNotificationDeleteView.as_view(), name="inapp-notification-delete"),
 ]

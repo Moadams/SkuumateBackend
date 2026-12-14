@@ -8,11 +8,13 @@ from django.http import JsonResponse
 
 from core.logging import (
     annotate_request,
+    request_user,
     reset_request_id,
     set_request_id,
 )
 
 request_logger = logging.getLogger("skuumate.requests")
+audit_logger = logging.getLogger("skuumate.audit")
 
 
 class RequestLoggingMiddleware:
@@ -84,6 +86,95 @@ class RequestLoggingMiddleware:
             )
 
         return response
+
+
+class AuditLogMiddleware:
+    """Record one audit entry for every write request.
+
+    Views that already write a structured entry through ``log_action`` set
+    ``request._audit_logged``; those requests are skipped so the trail has one
+    meaningful row instead of a structured row plus a generic duplicate.
+
+    Everything about this middleware is best-effort: it never raises into the
+    response path, never reads the body, and (unless ``AUDIT_LOG_ASYNC`` is
+    off) persists through ``core.audit``'s background queue so it cannot add
+    database latency to the request.
+    """
+
+    SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+    EXCLUDED_PREFIXES = ("/media/", "/static/", "/admin/jsi18n/")
+    ACTION_BY_METHOD = {
+        "POST": "create",
+        "PUT": "update",
+        "PATCH": "update",
+        "DELETE": "delete",
+    }
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        started = time.monotonic()
+        status_code = 500  # replaced by the real code; kept for unhandled errors
+        try:
+            response = self.get_response(request)
+            status_code = getattr(response, "status_code", 500)
+            return response
+        finally:
+            try:
+                self._record(
+                    request,
+                    status_code=status_code,
+                    duration_ms=(time.monotonic() - started) * 1000,
+                )
+            except Exception:
+                # Auditing must never turn a successful request into a 500.
+                audit_logger.exception(
+                    "Could not queue a generic audit log entry."
+                )
+
+    def _record(self, request, status_code, duration_ms):
+        method = request.method
+        if method in self.SAFE_METHODS:
+            return
+        if getattr(request, "_audit_logged", False):
+            return
+
+        path = request.path or ""
+        if path.startswith(self.EXCLUDED_PREFIXES):
+            return
+
+        # Imported only for requests that will actually be recorded.
+        from core.audit import submit_audit_event
+        from core.models import AuditLog
+        from core.utils import get_client_ip
+
+        user = request_user(request)
+        actor_id = getattr(user, "pk", None) if user is not None else None
+        school_id = getattr(user, "school_id", None) if user is not None else None
+
+        match = getattr(request, "resolver_match", None)
+        url_name = getattr(match, "url_name", None) if match is not None else None
+
+        submit_audit_event(
+            {
+                "action": self.ACTION_BY_METHOD.get(
+                    method, AuditLog.Action.OTHER
+                ),
+                "resource": (url_name or path)[:100],
+                "resource_id": "",
+                "description": f"{method} {path} -> {status_code}",
+                "actor_id": actor_id,
+                "school_id": school_id,
+                "metadata": {},
+                "ip_address": get_client_ip(request),
+                "method": method[:10],
+                "path": path[:255],
+                "status_code": status_code,
+                "request_id": getattr(request, "request_id", "") or "",
+                "duration_ms": round(duration_ms, 1),
+            }
+        )
 
 
 class RequestSizeLimitMiddleware:
