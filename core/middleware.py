@@ -116,6 +116,7 @@ class AuditLogMiddleware:
     def __call__(self, request):
         started = time.monotonic()
         status_code = 500  # replaced by the real code; kept for unhandled errors
+        response = None
         try:
             response = self.get_response(request)
             status_code = getattr(response, "status_code", 500)
@@ -126,6 +127,7 @@ class AuditLogMiddleware:
                     request,
                     status_code=status_code,
                     duration_ms=(time.monotonic() - started) * 1000,
+                    response=response,
                 )
             except Exception:
                 # Auditing must never turn a successful request into a 500.
@@ -133,7 +135,7 @@ class AuditLogMiddleware:
                     "Could not queue a generic audit log entry."
                 )
 
-    def _record(self, request, status_code, duration_ms):
+    def _record(self, request, status_code, duration_ms, response=None):
         method = request.method
         if method in self.SAFE_METHODS:
             return
@@ -156,14 +158,57 @@ class AuditLogMiddleware:
         match = getattr(request, "resolver_match", None)
         url_name = getattr(match, "url_name", None) if match is not None else None
 
+        # Build a human-readable description.
+        # Prefer the named URL if it describes the endpoint clearly.
+        if url_name:
+            resource_desc = url_name.replace("-", " ").title()
+        else:
+            # Fall back to the path, stripped of leading/trailing slashes.
+            resource_desc = path.strip("/")
+
+        # Try to extract the user‑visible error message from the response
+        # so the audit log shows what the client actually received.
+        error_msg = ""
+        if response is not None and status_code >= 400:
+            # DRF Response may have .data as a dict or str; try to get a short message.
+            try:
+                data = response.data
+                if isinstance(data, dict):
+                    # DRF commonly puts the message under the "detail" key.
+                    error_msg = str(data.get("detail", ""))[:200]
+                elif isinstance(data, str):
+                    error_msg = data[:200]
+            except Exception:
+                pass
+
+        # Append status‑code–specific context for common errors,
+        # plus the extracted error message when available.
+        status_context = ""
+        if status_code >= 400:
+            if status_code == 403:
+                status_context = " - permission denied"
+            elif status_code == 404:
+                status_context = " - not found"
+            elif status_code == 400:
+                status_context = " - bad request"
+            elif status_code == 500:
+                status_context = " - server error"
+            else:
+                status_context = f" - {status_code}"
+            # Append the extracted error message if we have one.
+            if error_msg:
+                status_context = f"{status_context} ({error_msg})"
+
+        description = f"{method} {resource_desc}{status_context}"
+
         submit_audit_event(
             {
                 "action": self.ACTION_BY_METHOD.get(
                     method, AuditLog.Action.OTHER
                 ),
-                "resource": (url_name or path)[:100],
+                "resource": url_name or path[:100],
                 "resource_id": "",
-                "description": f"{method} {path} -> {status_code}",
+                "description": description,
                 "actor_id": actor_id,
                 "school_id": school_id,
                 "metadata": {},
