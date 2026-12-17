@@ -8,14 +8,14 @@ from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.views import APIView
 
 from academics.models import Class, ClassTeacher, GradingSystem, SubjectTeacher, Term
-from core.models import AuditLog
+from communications.services.report_distribution import ReportDistributionService
 from core.mixins import AuditLogMixin, ExportMixin
+from core.models import AuditLog
 from core.permissions import IsAdmin, IsAdminOrReadOnly, IsAdminOrTeacher, IsTeacher
 from core.responses import ApiResponse
 from core.school_permissions import school_permission
 from core.teacher_scope import TeacherScopedQuerysetMixin, needs_teacher_scope
 from core.utils import log_action
-from communications.services.report_distribution import ReportDistributionService
 from exams.filters import AssessmentTypeFilter, StudentReportFilter
 from exams.models import (
     AssessmentType,
@@ -269,6 +269,7 @@ class StudentMarkBulkView(TeacherScopedQuerysetMixin, generics.CreateAPIView):
             # Prepare data for the serializer
             data = {
                 "student": item.get('student'),
+                "school": school.id,
                 "score": item.get('score') if item.get('score') != "" else None,
                 "assessment": request.data['assessment'],
                 "subject": request.data['subject'],
@@ -282,7 +283,6 @@ class StudentMarkBulkView(TeacherScopedQuerysetMixin, generics.CreateAPIView):
             serializer = self.get_serializer(instance, data=data, partial=True, context = {"request":request}) if instance else self.get_serializer(data=data, context = {"request":request})
 
             serializer.is_valid(raise_exception=True)
-            # Save without triggering the audit log mixin; we log once at the end.
             serializer.save()
 
             results.append(serializer.data)
@@ -292,8 +292,7 @@ class StudentMarkBulkView(TeacherScopedQuerysetMixin, generics.CreateAPIView):
             action=AuditLog.Action.CREATE,
             resource=self.audit_resource,
             description=(
-                f"Bulk marks updated for class {request.data.get('student_class', '')} "
-                f"subject {request.data.get('subject', '')} — "
+                f"Bulk marks updated for class — "
                 f"{len(marks_data)} marks processed"
             ),
             request=request,
@@ -302,6 +301,7 @@ class StudentMarkBulkView(TeacherScopedQuerysetMixin, generics.CreateAPIView):
                 "subject": request.data.get('subject'),
                 "class_id": request.data.get('student_class'),
                 "term": str(current_term) if current_term else None,
+                "results": results[0] if len(results) > 0 else None,
             },
         )
 
@@ -550,7 +550,12 @@ class StudentReportTeacherRemarksView(TeacherScopedQuerysetMixin, AuditLogMixin,
         return StudentReport.objects.filter(school = self.request.user.school)
 
     def get_audit_description(self, instance):
-        return "Student report's teacher remarks has been updated"
+        return _audit_description(
+            instance,
+            "Update",
+            "Student report teacher remarks",
+            extra_fields={"report_id": str(instance.id), "report_name": str(instance)},
+        )
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -573,7 +578,12 @@ class StudentReportHeadteacherRemarksView(TeacherScopedQuerysetMixin, AuditLogMi
         return StudentReport.objects.filter(school = self.request.user.school)
 
     def get_audit_description(self, instance):
-        return "Student report's headteacher remarks has been updated"
+        return _audit_description(
+            instance,
+            "Update",
+            "Student report headteacher remarks",
+            extra_fields={"report_id": str(instance.id), "report_name": str(instance)},
+        )
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()

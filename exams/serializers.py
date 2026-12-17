@@ -165,12 +165,15 @@ class StudentMarkCreationSerializer(SchoolRelatedFieldsMixin, serializers.ModelS
     student_name = serializers.CharField(source = "student.full_name", read_only = True)
     subject_name = serializers.CharField(source = "subject.name", read_only = True)
     assessment_name = serializers.CharField(source = "assessment.name", read_only = True)
+    class_name = serializers.CharField(source = "student_class.name", read_only = True)
+
     class Meta:
         model = StudentMark
         fields = [
             "id",
             "student",
             "student_name",
+            "school",
             "academic_year",
             "term",
             "subject",
@@ -178,11 +181,12 @@ class StudentMarkCreationSerializer(SchoolRelatedFieldsMixin, serializers.ModelS
             "assessment",
             "assessment_name",
             "student_class",
+            "class_name",
             "score",
             "teacher",
             "teacher_remarks",
         ]
-        read_only_fields = ['id', 'student_name', 'subject_name', 'assessment_name']
+        read_only_fields = ['id', 'student_name', 'subject_name', 'assessment_name', "class_name"]
 
     def validate(self, attrs):
         school = self.context['request'].user.school

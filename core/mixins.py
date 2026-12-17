@@ -9,6 +9,47 @@ def _make_json_serializable(data):
     return sanitize_audit_payload(data)
 
 
+def _audit_description(instance, action_name, resource_name, extra_fields=None):
+    """
+    Build a detailed audit description from an instance.
+
+    Parameters:
+        instance: the model instance that was changed
+        action_name: "Create", "Update", or "Delete"
+        resource_name: human-readable resource name (e.g. "Student Report")
+        extra_fields: dict of additional fields to include in the description
+    """
+    if instance is None:
+        return f"{action_name} {resource_name}"
+
+    # Get the model's verbose name and instance str representation
+    model_name = instance.__class__.__name__
+    instance_str = str(instance)
+
+    # Build base description
+    description = f"{action_name} {resource_name}"
+
+    # Try to add meaningful detail from the instance
+    # For models with a 'name' or 'title' field, include it
+    for field in ["name", "title", "code", "description"]:
+        if hasattr(instance, field):
+            value = getattr(instance, field, None)
+            if value:
+                description = f"{description} — {field.title()}: {value}"
+                break
+
+    # Add extra fields if provided
+    if extra_fields:
+        parts = []
+        for key, val in extra_fields.items():
+            if val not in (None, "", []):
+                parts.append(f"{key}: {val}")
+        if parts:
+            description = f"{description} ({', '.join(parts)})"
+
+    return description
+
+
 class AuditLogMixin:
     """
     Mixin for APIView and GenericAPIView subclasses.
@@ -25,7 +66,11 @@ class AuditLogMixin:
         }
 
     def get_audit_description(self, instance):
-        return f"{self.audit_action.capitalize()} {self.audit_resource}"
+        return _audit_description(
+            instance,
+            self.audit_action.capitalize(),
+            self.audit_resource or self.__class__.__name__.replace("View", "").replace("APIView", "").lower(),
+        )
 
     def perform_create(self, serializer, **kwargs):
         # Resolve the tenant FK *before* opening the transaction.
