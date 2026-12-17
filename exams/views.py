@@ -550,12 +550,7 @@ class StudentReportTeacherRemarksView(TeacherScopedQuerysetMixin, AuditLogMixin,
         return StudentReport.objects.filter(school = self.request.user.school)
 
     def get_audit_description(self, instance):
-        return _audit_description(
-            instance,
-            "Update",
-            "Student report teacher remarks",
-            extra_fields={"report_id": str(instance.id), "report_name": str(instance)},
-        )
+        return super().get_audit_description(instance)
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -578,12 +573,7 @@ class StudentReportHeadteacherRemarksView(TeacherScopedQuerysetMixin, AuditLogMi
         return StudentReport.objects.filter(school = self.request.user.school)
 
     def get_audit_description(self, instance):
-        return _audit_description(
-            instance,
-            "Update",
-            "Student report headteacher remarks",
-            extra_fields={"report_id": str(instance.id), "report_name": str(instance)},
-        )
+        return super().get_audit_description(instance)
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
