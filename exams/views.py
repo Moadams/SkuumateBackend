@@ -215,12 +215,17 @@ class StudentMarksListView(TeacherScopedQuerysetMixin, generics.ListAPIView):
 
         return ApiResponse.success(data=registry_data)
 
-class StudentMarkBulkView(TeacherScopedQuerysetMixin, AuditLogMixin, generics.CreateAPIView):
+class StudentMarkBulkView(TeacherScopedQuerysetMixin, generics.CreateAPIView):
+    """
+    Bulk create/update student marks for a class/subject/term.
+    - Individual CREATE/UPDATE audit rows are suppressed; one bulk entry is logged
+      at the end of the request so the audit trail reflects the full operation.
+    """
     permission_classes = (
         school_permission(create="exams.enter_scores"),
     )
     serializer_class = StudentMarkCreationSerializer
-    audit_resource = "StudentMark"
+    audit_resource = "StudentMarkBulk"
 
     def get_queryset(self):
         return StudentMark.objects.filter(
@@ -277,8 +282,28 @@ class StudentMarkBulkView(TeacherScopedQuerysetMixin, AuditLogMixin, generics.Cr
             serializer = self.get_serializer(instance, data=data, partial=True, context = {"request":request}) if instance else self.get_serializer(data=data, context = {"request":request})
 
             serializer.is_valid(raise_exception=True)
-            self.perform_create(serializer)
+            # Save without triggering the audit log mixin; we log once at the end.
+            serializer.save()
+
             results.append(serializer.data)
+
+        # Log one bulk audit entry instead of individual create/update rows.
+        log_action(
+            action=AuditLog.Action.CREATE,
+            resource=self.audit_resource,
+            description=(
+                f"Bulk marks updated for class {request.data.get('student_class', '')} "
+                f"subject {request.data.get('subject', '')} — "
+                f"{len(marks_data)} marks processed"
+            ),
+            request=request,
+            metadata={
+                "count": len(marks_data),
+                "subject": request.data.get('subject'),
+                "class_id": request.data.get('student_class'),
+                "term": str(current_term) if current_term else None,
+            },
+        )
 
         return ApiResponse.success(message="Marks updated successfully", data=results)
 
