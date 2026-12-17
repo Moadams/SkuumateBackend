@@ -7,6 +7,7 @@ from .views import (
     AttendanceSummaryExportView,
     AttendanceSummaryListView,
     BulkMarkAttendanceView,
+    ClassAttendanceMatrixView,
     ClassAttendanceReportView,
     ClassAttendanceSheetView,
     StudentAttendanceReportView,
@@ -42,6 +43,12 @@ urlpatterns = [
         "attendance/class/<uuid:class_id>/sheet/",
         ClassAttendanceSheetView.as_view(),
         name="attendance-sheet",
+    ),
+    # Read-only class/term/date-range matrix (tabular register view)
+    path(
+        "attendance/matrix/",
+        ClassAttendanceMatrixView.as_view(),
+        name="attendance-matrix",
     ),
 
     # Summaries

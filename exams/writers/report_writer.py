@@ -5,7 +5,7 @@ from exams.models import StudentReport, StudentReportSubjectScore
 class ReportWriter:
 
     @staticmethod
-    def save_reports(*, school, klass, term, academic_year, report_scheme, students, computed):
+    def save_reports(*, school, klass, term, academic_year, report_scheme, students, computed, number_in_class=0):
         student_ids = [s.id for s in students]
 
         existing = {
@@ -44,6 +44,7 @@ class ReportWriter:
                 report.report_scheme = report_scheme
                 report.sba_scaling = report_scheme.sba_scaling
                 report.exam_scaling = report_scheme.exam_scaling
+                report.number_in_class = number_in_class
                 to_update.append(report)
             else:
                 report = StudentReport(
@@ -58,6 +59,7 @@ class ReportWriter:
                     overall_score=data["overall"],
                     overall_attendance=present,
                     total_school_days=attendance_qs.count(),
+                    number_in_class=number_in_class,
                 )
                 to_create.append(report)
 
@@ -67,7 +69,7 @@ class ReportWriter:
         if to_update:
             StudentReport.objects.bulk_update(
                 to_update,
-                ["overall_score", "report_scheme", "total_school_days", "overall_attendance", "sba_scaling", "exam_scaling"],
+                ["overall_score", "report_scheme", "total_school_days", "overall_attendance", "sba_scaling", "exam_scaling", "number_in_class"],
             )
 
         computed_student_ids = [sid for sid in student_ids if sid in computed]

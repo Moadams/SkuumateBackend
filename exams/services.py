@@ -4,6 +4,7 @@ import uuid
 from django.db import transaction
 
 from academics.models import AcademicYear, Class, GradeScale, GradingSystem, Term
+from academics.utils import grade_for_score
 from attendance.models import Attendance
 from exams.models import ReportScheme, StudentMark, StudentReport, StudentReportSubjectScore
 from schools.models import School
@@ -11,11 +12,9 @@ from students.models import Enrollment
 
 
 def _get_grade(score: Decimal, grade_scales: list[GradeScale]) -> str:
-    """Return the grade label for a score given an ordered list of GradeScale objects."""
-    for scale in grade_scales:
-        if scale.min_score <= score <= scale.max_score:
-            return scale.grade
-    return ""
+    """Return the grade label for a score using the shared band resolver."""
+    grade = grade_for_score(score, grade_scales)
+    return grade.grade if grade else ""
 
 
 def generate_class_report(
@@ -48,6 +47,7 @@ def generate_class_report(
 
     students = [enrollment.student for enrollment in enrollments]
     student_ids = [student.id for student in students]
+    number_in_class = len(students)
 
     if not students:
         return {
@@ -185,6 +185,7 @@ def generate_class_report(
                 report.academic_year = academic_year
                 report.overall_attendance = days_present.count()
                 report.total_school_days = attendance.count()
+                report.number_in_class = number_in_class
                 to_update.append(report)
             else:
                 to_create.append(
@@ -198,14 +199,15 @@ def generate_class_report(
                         overall_score=overall,
                         status=StudentReport.ReportStatus.DRAFT,
                         overall_attendance = days_present.count(),
-                        total_school_days = attendance.count()
+                        total_school_days = attendance.count(),
+                        number_in_class=number_in_class,
                     )
                 )
 
         if to_create:
             StudentReport.objects.bulk_create(to_create)
         if to_update:
-            StudentReport.objects.bulk_update(to_update, ["overall_score", "report_scheme", "academic_year", "total_school_days", "overall_attendance"])
+            StudentReport.objects.bulk_update(to_update, ["overall_score", "report_scheme", "academic_year", "total_school_days", "overall_attendance", "number_in_class"])
 
         # Re-fetch with PKs
         all_reports = {

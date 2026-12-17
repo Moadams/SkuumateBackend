@@ -85,6 +85,10 @@ class StudentReport(TimestampedModel):
     overall_score = models.DecimalField(max_digits = 5, decimal_places = 2, default = 0.00)
     overall_attendance = models.PositiveSmallIntegerField(default = 0, help_text = "Number of days attended")
     overall_position = models.PositiveIntegerField(default = 0, null=True, blank=True)
+    number_in_class = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text="Number of active students enrolled in the class for the academic year at report generation.",
+    )
     total_school_days = models.PositiveSmallIntegerField(default = 0, help_text = "Total number of school days in the term")
     teacher_remarks = models.TextField(blank = True)
     headteacher_remarks = models.TextField(blank=True)

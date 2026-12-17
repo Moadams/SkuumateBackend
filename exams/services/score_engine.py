@@ -1,6 +1,9 @@
 from decimal import Decimal
 from collections import defaultdict
 
+from academics.utils import grade_for_score
+
+
 class ScoreEngine:
 
     @staticmethod
@@ -76,7 +79,5 @@ class ScoreEngine:
 
     @staticmethod
     def _grade(score, scales):
-        for s in scales:
-            if s.min_score <= score <= s.max_score:
-                return s.grade
-        return ""
+        grade = grade_for_score(score, scales)
+        return grade.grade if grade else ""

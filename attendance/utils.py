@@ -16,13 +16,14 @@ def mark_bulk_attendance(school, klass, term, date, records, recorded_by):
     updated_count = 0
 
     for record in records:
+        
         obj, created = Attendance.objects.update_or_create(
             school=school,
+            klass=klass,
+            term=term,
             student_id=record["student_id"],
             date=date,
             defaults={
-                "klass": klass,
-                "term": term,
                 "status": record["status"],
                 "remarks": record.get("remarks", ""),
                 "recorded_by": recorded_by,
@@ -34,12 +35,14 @@ def mark_bulk_attendance(school, klass, term, date, records, recorded_by):
             updated_count += 1
 
     # Refresh daily summary for this class
-    summary, _ = AttendanceSummary.objects.get_or_create(
+    summary, summary_created = AttendanceSummary.objects.get_or_create(
         school=school,
         klass=klass,
         date=date,
         defaults={"term": term},
     )
+    if not summary_created and summary.term_id != term.id:
+        summary.term = term
     summary.recompute()
 
     # In-app notifications for absences (best-effort, deduped per student/date).

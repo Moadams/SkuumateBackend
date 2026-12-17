@@ -269,6 +269,7 @@ class StudentReportSerializer(serializers.ModelSerializer):
             "teacher_remarks",
             "status",
             "overall_position",
+            "number_in_class",
             "rank",
             "promoted_to"
         )
@@ -304,6 +305,7 @@ class StudentReportDetailSerializer(serializers.ModelSerializer):
             "headteacher",
             "status",
             "overall_position",
+            "number_in_class",
             "subject_scores",
             "rank",
             "promoted_to",

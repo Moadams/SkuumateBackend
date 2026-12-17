@@ -24,6 +24,7 @@ class ReportGenerationService:
         ).select_related("student")
 
         students = [e.student for e in enrollments]
+        number_in_class = len(students)
 
         if not students:
             return {
@@ -57,6 +58,7 @@ class ReportGenerationService:
             report_scheme=report_scheme,
             students=students,
             computed=computed,
+            number_in_class=number_in_class,
         )
 
         ReportWriter.save_subject_scores(reports["reports"], computed)

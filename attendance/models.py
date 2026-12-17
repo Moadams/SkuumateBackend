@@ -45,7 +45,12 @@ class Attendance(TimestampedModel):
 
     class Meta:
         ordering = ["-date"]
-        unique_together = ["school", "student", "date"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["school", "klass", "term", "student", "date"],
+                name="uniq_attendance_school_class_term_student_date",
+            )
+        ]
 
     def __str__(self):
         return (

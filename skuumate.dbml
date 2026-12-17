@@ -616,6 +616,7 @@ Table exams_studentreport {
   overall_score decimal(5,2) [default: 0]
   overall_attendance smallint [default: 0, note: 'Number of days attended']
   overall_position integer [null, default: 0]
+  number_in_class integer [default: 0, note: 'Active students enrolled in class/year at report generation']
   total_school_days smallint [default: 0]
   teacher_remarks text
   headteacher_remarks text

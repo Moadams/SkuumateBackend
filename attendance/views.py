@@ -3,6 +3,7 @@ import datetime
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics
 from rest_framework.filters import OrderingFilter, SearchFilter
+from rest_framework.permissions import BasePermission
 from rest_framework.views import APIView
 
 from core.mixins import ExportMixin
@@ -13,6 +14,7 @@ from core.teacher_scope import TeacherScopedQuerysetMixin, ensure_teacher_assign
 from core.utils import log_action
 from subscriptions.permissions import HasAttendanceModule, HasExportAccess
 
+from .audit import log_attendance_mark_error
 from .filters import AttendanceFilter, AttendanceSummaryFilter
 from .models import Attendance, AttendanceSummary
 from .serializers import (
@@ -23,18 +25,43 @@ from .serializers import (
 )
 from .utils import mark_bulk_attendance
 
+
+class ReadOnlyForSchoolAdmin(BasePermission):
+    """School administrators may view attendance but not create or change it."""
+
+    message = "School administrators can view attendance but cannot mark or update it."
+
+    def has_permission(self, request, view):
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        user = getattr(request, "user", None)
+        return not (
+            user
+            and getattr(user, "is_authenticated", False)
+            and getattr(user, "role", "") == "admin"
+        )
+
 # ─── Bulk Mark Attendance ─────────────────────────────────────────
 
 class BulkMarkAttendanceView(APIView):
     """
     Mark attendance for an entire class in one request.
     Creates new records or updates existing ones for the given date.
-    Accessible by both admins and teachers.
+    School administrators may view attendance but not mark it.
     """
     permission_classes = (
         school_permission(create="attendance.mark"),
+        ReadOnlyForSchoolAdmin,
         HasAttendanceModule,
     )
+
+    def handle_exception(self, exc):
+        # DRF routes validation, permission and unexpected errors through this
+        # hook, so failed marking attempts are visible in the audit log with
+        # their rejection reason. The helper is best-effort and never masks
+        # the original exception.
+        log_attendance_mark_error(self.request, exc)
+        return super().handle_exception(exc)
 
     def post(self, request):
         school = request.user.school
@@ -158,7 +185,11 @@ class AttendanceExportView(TeacherScopedQuerysetMixin, ExportMixin, generics.Lis
 
 class AttendanceDetailView(APIView):
     """Retrieve or update a single attendance record."""
-    permission_classes = [school_permission(read="attendance.view", edit="attendance.edit"), HasAttendanceModule]
+    permission_classes = [
+        school_permission(read="attendance.view", edit="attendance.edit"),
+        ReadOnlyForSchoolAdmin,
+        HasAttendanceModule,
+    ]
 
     def get_object(self, pk, school):
         try:
@@ -229,6 +260,177 @@ class AttendanceDetailView(APIView):
 
 # ─── Class Attendance Sheet ───────────────────────────────────────
 
+class ClassAttendanceMatrixView(APIView):
+    """
+    Read-only matrix for a class and term across a date range.
+
+    Returns one row per actively enrolled student and one column per date on
+    which any attendance was recorded for that class in the range. A cell is
+    the record (status/remarks/id) or null when no attendance exists for that
+    student on that date. Unmarked dates are omitted from ``dates`` entirely.
+    """
+
+    permission_classes = [school_permission(read="attendance.view"), HasAttendanceModule]
+
+    def get(self, request):
+        from academics.models import Class, Term
+        from students.models import Enrollment
+
+        school = request.user.school
+        class_id = request.query_params.get("class_id")
+        term_id = request.query_params.get("term_id")
+        date_from_str = request.query_params.get("date_from")
+        date_to_str = request.query_params.get("date_to")
+
+        if not class_id or not term_id:
+            return ApiResponse.error(
+                message="class_id and term_id are required.",
+                status_code=400,
+            )
+
+        try:
+            klass = Class.objects.get(id=class_id, school=school, is_active=True)
+        except (Class.DoesNotExist, ValueError):
+            return ApiResponse.error(message="Class not found.", status_code=404)
+
+        try:
+            term = Term.objects.get(id=term_id, school=school)
+        except (Term.DoesNotExist, ValueError):
+            return ApiResponse.error(message="Term not found.", status_code=404)
+
+        ensure_teacher_assignment(request.user, klass, term)
+
+        today = datetime.date.today()
+        try:
+            date_from = (
+                datetime.date.fromisoformat(date_from_str)
+                if date_from_str
+                else term.start_date
+            )
+            date_to = (
+                datetime.date.fromisoformat(date_to_str)
+                if date_to_str
+                else min(term.end_date, today)
+            )
+        except ValueError:
+            return ApiResponse.error(
+                message="Invalid date format. Use YYYY-MM-DD.",
+                status_code=400,
+            )
+
+        if date_from > date_to:
+            return ApiResponse.error(
+                message="date_from cannot be after date_to.",
+                status_code=400,
+            )
+
+        if (date_to - date_from).days > 120:
+            return ApiResponse.error(
+                message="Date range cannot exceed 120 days.",
+                status_code=400,
+            )
+
+        enrollments = (
+            Enrollment.objects.filter(
+                school=school,
+                klass=klass,
+                academic_year=term.academic_year,
+                is_active=True,
+            )
+            .select_related("student")
+            .order_by("student__last_name", "student__first_name", "student__id")
+        )
+
+        records = (
+            Attendance.objects.filter(
+                school=school,
+                klass=klass,
+                term=term,
+                date__gte=date_from,
+                date__lte=date_to,
+            )
+            .only("id", "student_id", "date", "status", "remarks")
+            .order_by("date")
+        )
+
+        record_map = {}
+        marked_dates = []
+        seen_dates = set()
+        for record in records:
+            date_key = record.date.isoformat()
+            if date_key not in seen_dates:
+                seen_dates.add(date_key)
+                marked_dates.append(date_key)
+            record_map[(str(record.student_id), date_key)] = {
+                "id": str(record.id),
+                "status": record.status,
+                "remarks": record.remarks or "",
+            }
+
+        # Default to every calendar day in the requested range so the
+        # frontend gets stable columns. Pass include_empty_dates=false to
+        # return only dates that have at least one attendance record.
+        include_empty = request.query_params.get("include_empty_dates")
+        if include_empty is None:
+            include_empty = True
+        else:
+            include_empty = str(include_empty).lower() in {"1", "true", "yes"}
+
+        if include_empty:
+            dates = []
+            cursor = date_from
+            while cursor <= date_to:
+                dates.append(cursor.isoformat())
+                cursor += datetime.timedelta(days=1)
+        else:
+            dates = marked_dates
+
+        rows = []
+        for enrollment in enrollments:
+            student = enrollment.student
+            student_id = str(student.id)
+            attendance_by_date = {}
+            present = absent = late = marked = 0
+            for date_key in dates:
+                cell = record_map.get((student_id, date_key))
+                attendance_by_date[date_key] = cell
+                if cell is None:
+                    continue
+                marked += 1
+                if cell["status"] == Attendance.Status.PRESENT:
+                    present += 1
+                elif cell["status"] == Attendance.Status.ABSENT:
+                    absent += 1
+                elif cell["status"] == Attendance.Status.LATE:
+                    late += 1
+
+            rows.append(
+                {
+                    "student_id": student_id,
+                    "student_name": student.full_name,
+                    "student_id_number": student.student_id,
+                    "attendance": attendance_by_date,
+                    "summary": {
+                        "marked_days": marked,
+                        "present": present,
+                        "absent": absent,
+                        "late": late,
+                    },
+                }
+            )
+
+        return ApiResponse.success(
+            data={
+                "class": {"id": str(klass.id), "name": klass.name},
+                "term": {"id": str(term.id), "name": str(term)},
+                "date_from": date_from.isoformat(),
+                "date_to": date_to.isoformat(),
+                "dates": dates,
+                "students": rows,
+            }
+        )
+
+
 class ClassAttendanceSheetView(APIView):
     """
     Returns a full attendance sheet for a class on a given date.
@@ -238,7 +440,7 @@ class ClassAttendanceSheetView(APIView):
     permission_classes = [school_permission(read="attendance.view"), HasAttendanceModule]
 
     def get(self, request, class_id):
-        from academics.models import Class
+        from academics.models import AcademicYear, Class, Term
         from students.models import Enrollment, Student
 
         school = request.user.school
@@ -268,26 +470,54 @@ class ClassAttendanceSheetView(APIView):
                 message="Class not found.", status_code=404
             )
 
-        # Get all active enrollments for this class
+        # Scope the sheet to the term's academic year. Without this, a stale
+        # enrollment from another year can put a student in the wrong sheet.
+        term = None
+        if term_id:
+            term = (
+                Term.objects.filter(id=term_id, school=school)
+                .select_related("academic_year")
+                .first()
+            )
+            if term is None:
+                return ApiResponse.error(
+                    message="Term not found.", status_code=404
+                )
+        else:
+            term = (
+                Term.objects.filter(school=school, is_current=True)
+                .select_related("academic_year")
+                .first()
+            )
+
+        academic_year = (
+            term.academic_year
+            if term is not None
+            else AcademicYear.objects.filter(
+                school=school, is_current=True
+            ).first()
+        )
+
         enrollments = Enrollment.objects.filter(
             school=school,
             klass=klass,
             is_active=True,
         ).select_related("student")
 
-        if term_id:
-            enrollments = enrollments.filter(
-                academic_year__terms__id=term_id
-            )
+        if academic_year is not None:
+            enrollments = enrollments.filter(academic_year=academic_year)
 
         # Fetch existing attendance records for this class/date
+        attendance_records = Attendance.objects.filter(
+            school=school,
+            klass=klass,
+            date=date,
+        )
+        if term is not None:
+            attendance_records = attendance_records.filter(term=term)
+
         existing_records = {
-            str(a.student_id): a
-            for a in Attendance.objects.filter(
-                school=school,
-                klass=klass,
-                date=date,
-            )
+            str(a.student_id): a for a in attendance_records
         }
 
         # Build sheet — one row per student
