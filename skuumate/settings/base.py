@@ -158,7 +158,7 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_THROTTLE_RATES": {
         "anon": "50/hour",
-        "user": "500/hour",
+        "user": "200/min",
         "private_media": "3000/hour",
         "student_verify": "600/hour",
         "guardian_students": "600/hour",
