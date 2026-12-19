@@ -1,5 +1,6 @@
 from django.db import transaction
 
+from academics.models import ClassSubject
 from exams.models import StudentReport
 from exams.repositories.grade_scale_repository import GradeScaleRepository
 from exams.repositories.mark_repository import MarkRepository
@@ -26,6 +27,14 @@ class ReportGenerationService:
         students = [e.student for e in enrollments]
         number_in_class = len(students)
 
+        # Only subjects currently assigned to the class are used for report
+        # generation. Marks for other subjects (even if they exist) are ignored.
+        class_subject_ids = list(
+            ClassSubject.objects.filter(school=school, klass=klass).values_list(
+                "subject_id", flat=True
+            )
+        )
+
         if not students:
             return {
                 "generated": 0,
@@ -39,6 +48,7 @@ class ReportGenerationService:
             term=term,
             students=students,
             report_scheme=report_scheme,
+            subject_ids=class_subject_ids,
         )
 
         grade_scales = GradeScaleRepository.get(grading_system, school=school)
@@ -48,6 +58,7 @@ class ReportGenerationService:
             marks=marks,
             report_scheme=report_scheme,
             grade_scales=grade_scales,
+            subject_ids=class_subject_ids,
         )
 
         reports = ReportWriter.save_reports(

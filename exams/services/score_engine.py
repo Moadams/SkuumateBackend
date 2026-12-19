@@ -7,7 +7,7 @@ from academics.utils import grade_for_score
 class ScoreEngine:
 
     @staticmethod
-    def compute(*, students, marks, report_scheme, grade_scales):
+    def compute(*, students, marks, report_scheme, grade_scales, subject_ids=None):
         qs, sba_ids, exam_id = marks
         
         mark_map = defaultdict(lambda: defaultdict(lambda: {"sba": [], "exam": None}))
@@ -28,6 +28,13 @@ class ScoreEngine:
         exam_weight = Decimal(report_scheme.exam_scaling) / 100
         TWO = Decimal("0.01")
 
+        # When subject_ids is provided (class-assigned subjects), only those
+        # subjects contribute to the report. This prevents marks from
+        # non-assigned subjects from being included.
+        allowed_subject_ids = (
+            set(subject_ids) if subject_ids is not None else None
+        )
+
         result = {}
 
         for student in students:
@@ -36,7 +43,19 @@ class ScoreEngine:
             rows = []
             total = Decimal("0")
 
-            for subject_id, scores in subj_map.items():
+            if allowed_subject_ids is None:
+                subject_ids_for_student = list(subj_map.keys())
+            else:
+                # Preserve existing behavior: only subjects with marks produce
+                # rows, but restricted to subjects assigned to the class.
+                subject_ids_for_student = [
+                    subject_id
+                    for subject_id in subj_map.keys()
+                    if subject_id in allowed_subject_ids
+                ]
+
+            for subject_id in subject_ids_for_student:
+                scores = subj_map[subject_id]
                 sba_obtained = sum(
                     item['score'] for item in scores["sba"]
                 )
